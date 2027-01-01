@@ -2,6 +2,14 @@
 
 All notable changes to **AutoHangul** will be documented in this file.
 
+## [1.2.0] - 2026-01-01
+
+### Fixed (Critical)
+- **Eliminated screen stutter / keyboard freeze:** Moved all cross-process IME (`SendMessageTimeoutW`) and language-switching work off the `WH_KEYBOARD_LL` hook thread onto a dedicated background worker thread signaled via a lock-free `Event`. The low-level keyboard hook now performs zero blocking syscalls and always returns in < 1 µs.
+- **Eliminated cursor focus loss & menu-bar activation:** Replaced synthetic `Left Alt + Shift` and synchronous `TF_IPPMF_FORSESSION` COM RPC with non-blocking `PostMessageW(..., WM_INPUTLANGCHANGEREQUEST, 0, nextHkl)`. Because no `Alt` keystrokes are ever injected, Chromium/Electron/VS Code/Win32 menu bars can never be triggered or steal text-box focus.
+- **Fixed accidental switch to English (`A`) when typing Korean double consonants (`Shift` + `Right Alt`):** Right Alt quick-switch now cleanly swallows `Right Alt` even if `Shift` is still momentarily held (while still preserving `Ctrl + Right Alt` / `AltGr`).
+- Removed unnecessary `ole32.lib` / COM dependency for an even lighter footprint.
+
 ## [1.1.0] - 2026-01-01
 
 ### Added

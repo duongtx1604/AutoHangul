@@ -1,11 +1,5 @@
-#define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <objbase.h>
-#pragma warning(push)
-#pragma warning(disable: 4201)
-#include <msctf.h>
-#pragma warning(pop)
 #include <imm.h>
 #include <shellapi.h>
 #include <mmsystem.h>
@@ -14,8 +8,6 @@
 #include "resource.h"
 
 #pragma comment(lib, "user32.lib")
-#pragma comment(lib, "ole32.lib")
-#pragma comment(lib, "uuid.lib")
 #pragma comment(lib, "imm32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -39,22 +31,23 @@
 #define INJECTED_TAG          ((ULONG_PTR)0x41484E47UL) /* 'AHNG' */
 
 #define WM_APP_TRAY           (WM_APP + 1)
-#define WM_APP_SWITCH_TRIGGER (WM_APP + 2)
-#define WM_APP_MONITOR_NOW    (WM_APP + 3)
-#define WM_APP_CANCEL_PENDING (WM_APP + 4)
-#define WM_APP_QUIT_SIGNAL    (WM_APP + 5)
-#define WM_APP_RALT_SWITCH    (WM_APP + 6)
-#define WM_APP_RELOAD_CONFIG  (WM_APP + 7)
+#define WM_APP_QUIT_SIGNAL    (WM_APP + 2)
+#define WM_APP_RELOAD_CONFIG  (WM_APP + 3)
 
-#define TIMER_MONITOR         1
-#define TIMER_TRAY_RETRY      2
-#define TIMER_DELAYED_MONITOR 3
+#define TIMER_TRAY_RETRY      1
+#define TRAY_RETRY_MS         1000
+#define TRAY_RETRY_MAX        30
+
 #define MONITOR_INTERVAL_MS   2
 #define MONITOR_DURATION_MS   250
 #define FALLBACK_MIN_ELAPSED  45
-#define CHROMIUM_SETTLE_MS    20
-#define TRAY_RETRY_MS         1000
-#define TRAY_RETRY_MAX        30
+
+/* Lock-free work flags passed from Hook Thread -> Dedicated Worker Thread */
+#define WORK_LANG_SWITCH      0x0001L
+#define WORK_RALT_SWITCH      0x0002L
+#define WORK_KEY_TYPED        0x0004L
+#define WORK_CANCEL           0x0008L
+#define WORK_QUIT             0x0010L
 
 #define ID_TRAY_ICON          1001
 #define ID_MENU_ENABLE        2001
@@ -71,34 +64,32 @@ static const wchar_t CONFIG_KEY_PATH[]   = L"Software\\AutoHangul";
 static const wchar_t RUN_VAL_NAME[]      = L"AutoHangul";
 static const wchar_t CFG_RALT_VAL_NAME[] = L"RightAltSwitchLang";
 
-static HINSTANCE       g_hInst             = NULL;
-static HWND            g_hwnd              = NULL;
-static HHOOK           g_kbHook            = NULL;
-static UINT            g_msgTaskbar        = 0;
-static BOOL            g_enabled           = TRUE;
-static BOOL            g_rightAltSwitch    = FALSE;
-static BOOL            g_trayAdded         = FALSE;
-static int             g_trayRetries       = 0;
-static HICON           g_iconActive        = NULL;
-static HICON           g_iconPaused        = NULL;
-static NOTIFYICONDATAW g_nid               = {0};
-static ITfInputProcessorProfileMgr *g_profileMgr = NULL;
+static HINSTANCE       g_hInst            = NULL;
+static HWND            g_hwnd             = NULL;
+static HHOOK           g_kbHook           = NULL;
+static UINT            g_msgTaskbar       = 0;
+static BOOL            g_trayAdded        = FALSE;
+static int             g_trayRetries      = 0;
+static HICON           g_iconActive       = NULL;
+static HICON           g_iconPaused       = NULL;
+static NOTIFYICONDATAW g_nid              = {0};
 
-/* Low-level keyboard hook state (main thread only, zero blocking calls) */
-static BOOL            g_laltDown        = FALSE;
-static BOOL            g_shiftDown       = FALSE;
-static BOOL            g_winDown         = FALSE;
-static BOOL            g_comboArmed      = FALSE;
-static BOOL            g_comboPolluted   = FALSE;
-static BOOL            g_raltSwallowing  = FALSE;
+/* Shared lock-free state between Hook Thread (Thread 1) and Worker Thread (Thread 2) */
+static volatile LONG   g_enabled          = 1;
+static volatile LONG   g_rightAltSwitch   = 0; /* Off by default */
+static volatile LONG   g_workFlags        = 0;
+static volatile LONG   g_workerMonitoring = 0;
+static volatile LONG   g_hangulConfirmed  = 0;
+static HANDLE          g_hWorkEvent       = NULL;
+static HANDLE          g_hWorkerThread    = NULL;
 
-/* Active language-switch monitoring state */
-static BOOL            g_monitoring      = FALSE;
-static BOOL            g_hiResTimerOn    = FALSE;
-static ULONGLONG       g_switchStartMs   = 0;
-static BOOL            g_sawKorean       = FALSE;
-static BOOL            g_hangulConfirmed = FALSE;
-static BOOL            g_sentFallback    = FALSE;
+/* Hook-thread-only state (NEVER touched from Worker Thread) */
+static BOOL            g_laltDown         = FALSE;
+static BOOL            g_shiftDown        = FALSE;
+static BOOL            g_winDown          = FALSE;
+static BOOL            g_comboArmed       = FALSE;
+static BOOL            g_comboPolluted    = FALSE;
+static BOOL            g_raltSwallowing   = FALSE;
 
 typedef struct {
     HWND   fg;
@@ -107,8 +98,12 @@ typedef struct {
     LANGID lang;
 } FocusInfo;
 
-static void StartMonitoring(void);
-static void StopMonitoring(void);
+static __forceinline void SignalWorker(LONG flag) {
+    InterlockedOr(&g_workFlags, flag);
+    if (g_hWorkEvent) {
+        SetEvent(g_hWorkEvent);
+    }
+}
 
 static void ResetHookState(void) {
     g_laltDown       = FALSE;
@@ -117,8 +112,12 @@ static void ResetHookState(void) {
     g_comboArmed     = FALSE;
     g_comboPolluted  = FALSE;
     g_raltSwallowing = FALSE;
-    StopMonitoring();
+    SignalWorker(WORK_CANCEL);
 }
+
+/* ============================================================================
+ * Worker Thread Operations (ALL cross-process Win32 calls live off hook thread!)
+ * ============================================================================ */
 
 static void GetActiveFocusInfo(FocusInfo *info) {
     ZeroMemory(info, sizeof(*info));
@@ -197,154 +196,44 @@ static void SendHangulKey(HKL hkl) {
     SendInput(2, inputs, sizeof(INPUT));
 }
 
-static BOOL IsChromiumWindow(HWND hwnd) {
-    if (!hwnd) return FALSE;
-    wchar_t cls[32] = {0};
-    if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) <= 0) return FALSE;
-    /* Matches Chrome, Edge, Brave, Electron, VS Code, Discord, Slack, etc. */
-    static const wchar_t kPrefix[] = L"Chrome_WidgetWin_";
-    for (int i = 0; kPrefix[i] != L'\0'; i++) {
-        if (cls[i] != kPrefix[i]) return FALSE;
-    }
-    return TRUE;
-}
-
-static void SendLeftAltShiftBurst(void) {
-    INPUT inputs[4];
-    ZeroMemory(inputs, sizeof(inputs));
-
-    inputs[0].type = INPUT_KEYBOARD;
-    inputs[0].ki.wVk = VK_LSHIFT;
-    inputs[0].ki.wScan = 0x2A;
-    inputs[0].ki.dwExtraInfo = INJECTED_TAG;
-
-    inputs[1].type = INPUT_KEYBOARD;
-    inputs[1].ki.wVk = VK_LMENU;
-    inputs[1].ki.wScan = 0x38;
-    inputs[1].ki.dwExtraInfo = INJECTED_TAG;
-
-    inputs[2].type = INPUT_KEYBOARD;
-    inputs[2].ki.wVk = VK_LMENU;
-    inputs[2].ki.wScan = 0x38;
-    inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
-    inputs[2].ki.dwExtraInfo = INJECTED_TAG;
-
-    inputs[3].type = INPUT_KEYBOARD;
-    inputs[3].ki.wVk = VK_LSHIFT;
-    inputs[3].ki.wScan = 0x2A;
-    inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
-    inputs[3].ki.dwExtraInfo = INJECTED_TAG;
-
-    SendInput(4, inputs, sizeof(INPUT));
-}
-
-static BOOL ProfilesEqual(const TF_INPUTPROCESSORPROFILE *a, const TF_INPUTPROCESSORPROFILE *b) {
-    if (a->dwProfileType != b->dwProfileType || a->langid != b->langid) {
-        return FALSE;
-    }
-    if (a->dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR) {
-        return IsEqualGUID(&a->clsid, &b->clsid) && IsEqualGUID(&a->guidProfile, &b->guidProfile);
-    }
-    return (a->hkl == b->hkl);
-}
-
-static BOOL IsAltShiftHotkeyEnabled(void) {
-    HKEY hKey = NULL;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Keyboard Layout\\Toggle", 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
-        return TRUE; /* Windows default is Left Alt + Shift ("1") */
-    }
-    wchar_t val[16] = {0};
-    DWORD type = 0, bytes = sizeof(val);
-    LONG rc = RegQueryValueExW(hKey, L"Language Hotkey", NULL, &type, (LPBYTE)val, &bytes);
-    if (rc != ERROR_SUCCESS) {
-        bytes = sizeof(val);
-        rc = RegQueryValueExW(hKey, L"Hotkey", NULL, &type, (LPBYTE)val, &bytes);
-    }
-    RegCloseKey(hKey);
-    if (rc != ERROR_SUCCESS) return TRUE;
-    return (val[0] == L'1');
+static BOOL AreSwitchModifiersDown(void) {
+    return ((GetAsyncKeyState(VK_LMENU)  & 0x8000) != 0) ||
+           ((GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0) ||
+           ((GetAsyncKeyState(VK_RSHIFT) & 0x8000) != 0);
 }
 
 /*
- * Switch active input language cleanly across every Windows 10/11 app:
- * - Chromium/Electron (Chrome_WidgetWin_*): uses native Left Alt+Shift pipeline so Chromium's
- *   TSFBridgeImpl syncs IME conversion mode cleanly.
- * - Win32 / RichEdit / Office / UWP: uses official TSF ITfInputProcessorProfileMgr::ActivateProfile
- *   (0 ms, zero synthetic keystrokes, zero Alt-menu flicker).
+ * Zero-Alt, non-blocking language switch via WM_INPUTLANGCHANGEREQUEST:
+ * - Never injects VK_LMENU / VK_RMENU -> impossible to trigger menu bars or steal cursor focus.
+ * - Never blocks on cross-process COM RPC -> impossible to freeze or stutter the screen.
+ * Returns the target LANGID so the worker knows whether to enforce Hangul.
  */
-static void SwitchToNextLanguageProfile(void) {
-    if (!g_enabled) return;
-
+static LANGID SwitchToNextLayoutNonBlocking(FocusInfo *outInitialInfo, HKL *outNextHkl) {
     FocusInfo info;
     GetActiveFocusInfo(&info);
+    if (outInitialInfo) *outInitialInfo = info;
+    if (outNextHkl) *outNextHkl = NULL;
 
-    if (IsChromiumWindow(info.fg) && IsAltShiftHotkeyEnabled()) {
-        SendLeftAltShiftBurst();
-        if (g_hwnd) {
-            SetTimer(g_hwnd, TIMER_DELAYED_MONITOR, CHROMIUM_SETTLE_MS, NULL);
-        } else {
-            StartMonitoring();
-        }
-        return;
-    }
+    HWND target = info.focus ? info.focus : info.fg;
+    if (!target) return 0;
 
-    if (!g_profileMgr) {
-        SendLeftAltShiftBurst();
-        StartMonitoring();
-        return;
-    }
-
-    TF_INPUTPROCESSORPROFILE list[32];
-    int count = 0;
-    IEnumTfInputProcessorProfiles *en = NULL;
-    if (SUCCEEDED(ITfInputProcessorProfileMgr_EnumProfiles(g_profileMgr, 0, &en)) && en) {
-        TF_INPUTPROCESSORPROFILE batch[16];
-        ULONG fetched = 0;
-        while (SUCCEEDED(IEnumTfInputProcessorProfiles_Next(en, 16, batch, &fetched)) && fetched > 0) {
-            for (ULONG i = 0; i < fetched && count < 32; i++) {
-                if ((batch[i].dwFlags & TF_IPP_FLAG_ENABLED) &&
-                    IsEqualGUID(&batch[i].catid, &GUID_TFCAT_TIP_KEYBOARD)) {
-                    list[count++] = batch[i];
-                }
-            }
-        }
-        IEnumTfInputProcessorProfiles_Release(en);
-    }
-
+    HKL list[32];
+    int count = GetKeyboardLayoutList(ARRAYSIZE(list), list);
     if (count < 2) {
-        SendLeftAltShiftBurst();
-        StartMonitoring();
-        return;
+        PostMessageW(target, WM_INPUTLANGCHANGEREQUEST, INPUTLANGCHANGE_FORWARD, 0);
+        return LANG_KOREAN_ID; /* Monitor conservatively */
     }
-
-    TF_INPUTPROCESSORPROFILE active;
-    ZeroMemory(&active, sizeof(active));
-    BOOL hasActive = SUCCEEDED(ITfInputProcessorProfileMgr_GetActiveProfile(
-        g_profileMgr, &GUID_TFCAT_TIP_KEYBOARD, &active));
 
     int curIdx = -1;
-    if (info.lang != 0) {
-        for (int i = 0; i < count; i++) {
-            if (list[i].langid == info.lang) {
-                if (hasActive && ProfilesEqual(&list[i], &active)) {
-                    curIdx = i;
-                    break;
-                }
-                if (curIdx < 0) curIdx = i;
-            }
+    for (int i = 0; i < count; i++) {
+        if (list[i] == info.hkl) {
+            curIdx = i;
+            break;
         }
     }
-    if (curIdx < 0 && hasActive) {
+    if (curIdx < 0 && info.lang != 0) {
         for (int i = 0; i < count; i++) {
-            if (ProfilesEqual(&list[i], &active)) {
-                curIdx = i;
-                break;
-            }
-        }
-    }
-    if (curIdx < 0) {
-        for (int i = 0; i < count; i++) {
-            if (list[i].dwFlags & TF_IPP_FLAG_ACTIVE) {
+            if ((LANGID)LOWORD((ULONG_PTR)list[i]) == info.lang) {
                 curIdx = i;
                 break;
             }
@@ -352,127 +241,149 @@ static void SwitchToNextLanguageProfile(void) {
     }
     if (curIdx < 0) curIdx = 0;
 
-    int nextIdx = (curIdx + 1) % count;
-    const TF_INPUTPROCESSORPROFILE *next = &list[nextIdx];
+    HKL nextHkl = list[(curIdx + 1) % count];
+    if (outNextHkl) *outNextHkl = nextHkl;
 
-    HRESULT hr = ITfInputProcessorProfileMgr_ActivateProfile(
-        g_profileMgr,
-        next->dwProfileType,
-        next->langid,
-        &next->clsid,
-        &next->guidProfile,
-        next->hkl,
-        TF_IPPMF_FORSESSION | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE);
-
-    if (FAILED(hr)) {
-        SendLeftAltShiftBurst();
-        StartMonitoring();
-        return;
-    }
-
-    if (next->langid == LANG_KOREAN_ID) {
-        StartMonitoring();
-    } else {
-        StopMonitoring();
-    }
+    PostMessageW(target, WM_INPUTLANGCHANGEREQUEST, 0, (LPARAM)nextHkl);
+    return (LANGID)LOWORD((ULONG_PTR)nextHkl);
 }
 
-static BOOL AreSwitchModifiersDown(void) {
-    return ((GetAsyncKeyState(VK_LMENU)  & 0x8000) != 0) ||
-           ((GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0) ||
-           ((GetAsyncKeyState(VK_RSHIFT) & 0x8000) != 0);
-}
+static void RunHangulMonitor(BOOL requireSawChange, HKL retryFgHkl, HWND retryFgHwnd, HWND initialTarget) {
+    if (!InterlockedCompareExchange(&g_enabled, 1, 1)) return;
 
-static void StopMonitoring(void) {
-    g_monitoring      = FALSE;
-    g_sawKorean       = FALSE;
-    g_hangulConfirmed = FALSE;
-    g_sentFallback    = FALSE;
-    if (g_hwnd) {
-        KillTimer(g_hwnd, TIMER_MONITOR);
-        KillTimer(g_hwnd, TIMER_DELAYED_MONITOR);
-    }
-    if (g_hiResTimerOn) {
-        timeEndPeriod(1);
-        g_hiResTimerOn = FALSE;
-    }
-}
+    InterlockedExchange(&g_workerMonitoring, 1);
+    InterlockedExchange(&g_hangulConfirmed, 0);
 
-static void MonitorStep(void) {
-    if (!g_enabled || !g_monitoring) {
-        StopMonitoring();
-        return;
-    }
+    BOOL hiRes = (timeBeginPeriod(1) == TIMERR_NOERROR);
+    ULONGLONG startMs = GetTickCount64();
+    BOOL sawKorean = FALSE;
+    BOOL sentFallback = FALSE;
+    BOOL retriedFg = FALSE;
 
-    ULONGLONG elapsed = GetTickCount64() - g_switchStartMs;
-    FocusInfo info;
-    GetActiveFocusInfo(&info);
+    for (;;) {
+        if (!InterlockedCompareExchange(&g_enabled, 1, 1)) break;
 
-    if (info.lang == LANG_KOREAN_ID) {
-        g_sawKorean = TRUE;
-        HWND imeWnd = GetTargetImeWnd(&info);
-        if (imeWnd) {
-            DWORD_PTR conv = 0;
-            BOOL gotConv = QueryImeConversion(imeWnd, &conv);
+        LONG pending = InterlockedExchange(&g_workFlags, 0);
+        if (pending & (WORK_QUIT | WORK_CANCEL)) {
+            if (pending & WORK_QUIT) {
+                InterlockedOr(&g_workFlags, WORK_QUIT);
+            }
+            break;
+        }
+        if (pending & (WORK_RALT_SWITCH | WORK_LANG_SWITCH)) {
+            /* A newer switch arrived while monitoring -> re-queue and exit this loop immediately */
+            InterlockedOr(&g_workFlags, pending & (WORK_RALT_SWITCH | WORK_LANG_SWITCH));
+            SetEvent(g_hWorkEvent);
+            break;
+        }
+        BOOL userTyped = ((pending & WORK_KEY_TYPED) != 0);
 
-            /*
-             * Microsoft Korean IME conversion bits:
-             *   0x0 -> English (Alphanumeric 'A')
-             *   0x1 -> Hangul  (IME_CMODE_NATIVE, half-width)
-             * Always force clean IME_CMODE_NATIVE (0x1) and clear any stray FULLSHAPE bit.
-             */
-            if (gotConv && (((conv & IME_CMODE_NATIVE) == 0) || ((conv & IME_CMODE_FULLSHAPE) != 0))) {
-                DWORD_PTR dummy = 0;
-                SendMessageTimeoutW(imeWnd, WM_IME_CONTROL, IMC_SETCONVERSIONMODE,
-                                    (LPARAM)IME_CMODE_NATIVE, SMTO_ABORTIFHUNG | SMTO_NORMAL, 35, &dummy);
-                SendMessageTimeoutW(imeWnd, WM_IME_CONTROL, IMC_SETOPENSTATUS,
-                                    1, SMTO_ABORTIFHUNG | SMTO_NORMAL, 35, &dummy);
+        ULONGLONG elapsed = GetTickCount64() - startMs;
+        FocusInfo info;
+        GetActiveFocusInfo(&info);
 
-                DWORD_PTR convAfter = 0;
-                if (QueryImeConversion(imeWnd, &convAfter)) {
-                    if ((convAfter & IME_CMODE_NATIVE) != 0) {
-                        g_hangulConfirmed = TRUE;
-                    } else if (!g_sentFallback && elapsed >= FALLBACK_MIN_ELAPSED && !AreSwitchModifiersDown()) {
-                        SendHangulKey(info.hkl);
-                        g_sentFallback = TRUE;
+        /* If WM_INPUTLANGCHANGEREQUEST to child focus didn't switch HKL within 20ms, also notify fg */
+        if (retryFgHkl && !retriedFg && elapsed >= 20 &&
+            retryFgHwnd && retryFgHwnd != initialTarget &&
+            info.lang != (LANGID)LOWORD((ULONG_PTR)retryFgHkl)) {
+            PostMessageW(retryFgHwnd, WM_INPUTLANGCHANGEREQUEST, 0, (LPARAM)retryFgHkl);
+            retriedFg = TRUE;
+        }
+
+        if (info.lang == LANG_KOREAN_ID) {
+            sawKorean = TRUE;
+            HWND imeWnd = GetTargetImeWnd(&info);
+            if (imeWnd) {
+                DWORD_PTR conv = 0;
+                BOOL gotConv = QueryImeConversion(imeWnd, &conv);
+
+                if (gotConv && (((conv & IME_CMODE_NATIVE) == 0) || ((conv & IME_CMODE_FULLSHAPE) != 0))) {
+                    DWORD_PTR dummy = 0;
+                    SendMessageTimeoutW(imeWnd, WM_IME_CONTROL, IMC_SETCONVERSIONMODE,
+                                        (LPARAM)IME_CMODE_NATIVE, SMTO_ABORTIFHUNG | SMTO_NORMAL, 35, &dummy);
+                    SendMessageTimeoutW(imeWnd, WM_IME_CONTROL, IMC_SETOPENSTATUS,
+                                        1, SMTO_ABORTIFHUNG | SMTO_NORMAL, 35, &dummy);
+
+                    DWORD_PTR convAfter = 0;
+                    if (QueryImeConversion(imeWnd, &convAfter)) {
+                        if ((convAfter & IME_CMODE_NATIVE) != 0) {
+                            InterlockedExchange(&g_hangulConfirmed, 1);
+                        } else if (!sentFallback && elapsed >= FALLBACK_MIN_ELAPSED && !AreSwitchModifiersDown()) {
+                            SendHangulKey(info.hkl);
+                            sentFallback = TRUE;
+                        }
+                    }
+                } else if (gotConv) {
+                    InterlockedExchange(&g_hangulConfirmed, 1);
+                    if (userTyped) {
+                        /* Confirmed Hangul and user is actively typing -> stop touching IME immediately */
+                        break;
                     }
                 }
-            } else if (gotConv) {
-                g_hangulConfirmed = TRUE;
             }
+        } else if (info.lang != 0 && sawKorean && !requireSawChange) {
+            /* Switched away from Korean to another language -> done */
+            break;
         }
-    } else if (info.lang != 0 && g_sawKorean) {
-        /* Switched away from Korean to another input language -> stop immediately */
-        StopMonitoring();
-        return;
+
+        if (elapsed >= MONITOR_DURATION_MS) {
+            break;
+        }
+
+        WaitForSingleObject(g_hWorkEvent, MONITOR_INTERVAL_MS);
     }
 
-    if (elapsed >= MONITOR_DURATION_MS) {
-        StopMonitoring();
+    if (hiRes) {
+        timeEndPeriod(1);
     }
+    InterlockedExchange(&g_workerMonitoring, 0);
+    InterlockedExchange(&g_hangulConfirmed, 0);
 }
 
-static void StartMonitoring(void) {
-    if (!g_enabled) return;
+static DWORD WINAPI WorkerThreadProc(LPVOID param) {
+    (void)param;
+    for (;;) {
+        WaitForSingleObject(g_hWorkEvent, INFINITE);
 
-    g_monitoring      = TRUE;
-    g_switchStartMs   = GetTickCount64();
-    g_sawKorean       = FALSE;
-    g_hangulConfirmed = FALSE;
-    g_sentFallback    = FALSE;
+        LONG flags = InterlockedExchange(&g_workFlags, 0);
+        if (flags & WORK_QUIT) {
+            break;
+        }
+        if (flags & WORK_CANCEL) {
+            continue;
+        }
+        if (!InterlockedCompareExchange(&g_enabled, 1, 1)) {
+            continue;
+        }
 
-    if (!g_hiResTimerOn) {
-        if (timeBeginPeriod(1) == TIMERR_NOERROR) {
-            g_hiResTimerOn = TRUE;
+        if (flags & WORK_RALT_SWITCH) {
+            FocusInfo initInfo;
+            HKL nextHkl = NULL;
+            LANGID nextLang = SwitchToNextLayoutNonBlocking(&initInfo, &nextHkl);
+            HWND initTarget = initInfo.focus ? initInfo.focus : initInfo.fg;
+
+            if (nextLang == LANG_KOREAN_ID) {
+                RunHangulMonitor(TRUE, nextHkl, initInfo.fg, initTarget);
+            } else if (nextHkl && initInfo.fg && initInfo.fg != initTarget) {
+                /* Brief non-blocking check if child control didn't forward to parent window */
+                if (WaitForSingleObject(g_hWorkEvent, 20) == WAIT_TIMEOUT) {
+                    FocusInfo check;
+                    GetActiveFocusInfo(&check);
+                    if (check.lang != nextLang) {
+                        PostMessageW(initInfo.fg, WM_INPUTLANGCHANGEREQUEST, 0, (LPARAM)nextHkl);
+                    }
+                }
+            }
+        } else if (flags & WORK_LANG_SWITCH) {
+            RunHangulMonitor(FALSE, NULL, NULL, NULL);
         }
     }
-
-    /* Run first pass immediately (0 ms) and poll at 2 ms only during transition */
-    MonitorStep();
-    if (g_monitoring && g_hwnd) {
-        SetTimer(g_hwnd, TIMER_MONITOR, MONITOR_INTERVAL_MS, NULL);
-    }
+    return 0;
 }
+
+/* ============================================================================
+ * Ultra-Fast Low-Level Keyboard Hook (Thread 1 ONLY -- ZERO blocking calls!)
+ * ============================================================================ */
 
 static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
     if (nCode == HC_ACTION && g_enabled) {
@@ -494,7 +405,7 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
                 } else if (isUp) {
                     if (g_comboArmed && !g_comboPolluted) {
                         g_comboArmed = FALSE;
-                        PostMessageW(g_hwnd, WM_APP_SWITCH_TRIGGER, 0, 0);
+                        SignalWorker(WORK_LANG_SWITCH);
                     }
                     g_laltDown = FALSE;
                     if (!g_shiftDown) {
@@ -514,7 +425,7 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
                 } else if (isUp) {
                     if (g_comboArmed && !g_comboPolluted) {
                         g_comboArmed = FALSE;
-                        PostMessageW(g_hwnd, WM_APP_SWITCH_TRIGGER, 0, 0);
+                        SignalWorker(WORK_LANG_SWITCH);
                     }
                     g_shiftDown = FALSE;
                     if (!g_laltDown) {
@@ -527,30 +438,32 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
                 else if (isUp) g_winDown = FALSE;
             } else if (vk == VK_SPACE && g_winDown) {
                 if (isUp) {
-                    PostMessageW(g_hwnd, WM_APP_SWITCH_TRIGGER, 0, 0);
+                    SignalWorker(WORK_LANG_SWITCH);
                 }
             } else if (vk == VK_HANGUL || vk == VK_RMENU) {
                 if (g_rightAltSwitch) {
-                    /* Do not hijack Ctrl+RightAlt (AltGr / system shortcuts) */
+                    /*
+                     * Optional 1-key mode: swallow Right Alt cleanly (even if Shift was just
+                     * held while typing Korean double consonants!), preserving only Ctrl+RightAlt (AltGr).
+                     */
                     BOOL ctrlDown = ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0);
                     if (isDown) {
-                        if (!g_raltSwallowing && !ctrlDown && !g_laltDown && !g_shiftDown && !g_winDown) {
+                        if (!g_raltSwallowing && !ctrlDown && !g_laltDown && !g_winDown) {
                             g_raltSwallowing = TRUE;
-                            PostMessageW(g_hwnd, WM_APP_RALT_SWITCH, 0, 0);
+                            SignalWorker(WORK_RALT_SWITCH);
                             return 1;
                         }
                         if (g_raltSwallowing) {
-                            /* Eat key auto-repeat while Right Alt is held */
-                            return 1;
+                            return 1; /* Suppress auto-repeat while held */
                         }
                     } else if (isUp && g_raltSwallowing) {
                         g_raltSwallowing = FALSE;
-                        return 1;
+                        return 1; /* Swallow UP even if VK flipped RMENU <-> HANGUL mid-press */
                     }
                 } else {
                     /* Default mode: Right Alt manually toggles Hangul <-> English */
-                    if (isDown && g_monitoring) {
-                        PostMessageW(g_hwnd, WM_APP_CANCEL_PENDING, 0, 0);
+                    if (isDown && g_workerMonitoring) {
+                        SignalWorker(WORK_CANCEL);
                     }
                     if (g_laltDown || g_shiftDown) {
                         g_comboPolluted = TRUE;
@@ -561,12 +474,8 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
                 if (isDown && (g_laltDown || g_shiftDown)) {
                     g_comboPolluted = TRUE;
                     g_comboArmed = FALSE;
-                } else if (isDown && g_monitoring && ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9'))) {
-                    if (g_hangulConfirmed) {
-                        PostMessageW(g_hwnd, WM_APP_CANCEL_PENDING, 0, 0);
-                    } else {
-                        PostMessageW(g_hwnd, WM_APP_MONITOR_NOW, 0, 0);
-                    }
+                } else if (isDown && g_workerMonitoring && ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9'))) {
+                    SignalWorker(WORK_KEY_TYPED);
                 }
             }
         }
@@ -581,7 +490,7 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
 static BOOL LoadRightAltSwitchPref(void) {
     HKEY hKey = NULL;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, CONFIG_KEY_PATH, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
-        return FALSE;
+        return FALSE; /* Off by default */
     }
     DWORD val = 0, type = 0, size = sizeof(val);
     LONG rc = RegQueryValueExW(hKey, CFG_RALT_VAL_NAME, NULL, &type, (LPBYTE)&val, &size);
@@ -635,7 +544,7 @@ static void UnquotePath(const wchar_t *src, wchar_t *dst, DWORD cap) {
 static BOOL IsStartupApprovedInTaskManager(void) {
     HKEY hKey = NULL;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, APPROVED_KEY_PATH, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
-        return TRUE; /* No override -> approved by default */
+        return TRUE;
     }
     BYTE data[32];
     DWORD type = 0, size = sizeof(data);
@@ -645,7 +554,6 @@ static BOOL IsStartupApprovedInTaskManager(void) {
     if (rc != ERROR_SUCCESS || type != REG_BINARY || size < 1) {
         return TRUE;
     }
-    /* Windows StartupApproved: even first byte (0x02/0x06) = Enabled, odd (0x03/0x01) = Disabled */
     return ((data[0] & 0x01) == 0);
 }
 
@@ -694,7 +602,6 @@ static BOOL SetStartupEnabled(BOOL enable) {
     }
     RegCloseKey(hRun);
 
-    /* Sync Windows Task Manager StartupApproved state so toggling always works reliably */
     HKEY hApp = NULL;
     if (RegCreateKeyExW(HKEY_CURRENT_USER, APPROVED_KEY_PATH, 0, NULL, 0, KEY_SET_VALUE, NULL, &hApp, NULL) == ERROR_SUCCESS) {
         if (enable) {
@@ -715,7 +622,7 @@ static void SyncStartupPathIfNeeded(void) {
         return;
     }
     if (!IsStartupApprovedInTaskManager()) {
-        return; /* Respect explicit Task Manager disable */
+        return;
     }
     wchar_t storedPath[MAX_PATH];
     wchar_t selfPath[MAX_PATH];
@@ -723,7 +630,6 @@ static void SyncStartupPathIfNeeded(void) {
     if (GetModuleFileNameW(NULL, selfPath, ARRAYSIZE(selfPath)) == 0) {
         return;
     }
-    /* If portable exe was moved to a new location and old file no longer exists, update Run path */
     if (lstrcmpiW(storedPath, selfPath) != 0 &&
         GetFileAttributesW(storedPath) == INVALID_FILE_ATTRIBUTES) {
         SetStartupEnabled(TRUE);
@@ -731,13 +637,13 @@ static void SyncStartupPathIfNeeded(void) {
 }
 
 /* ============================================================================
- * DPI-Aware System Tray Icon & Menu
+ * Windows 11 Fluent DPI-Aware System Tray Icon & Menu
  * ============================================================================ */
 
 static BOOL IsSystemUsingLightTaskbar(void) {
     HKEY hKey = NULL;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, THEME_KEY_PATH, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
-        return FALSE; /* Default to Dark Taskbar (white Fluent icon) */
+        return FALSE;
     }
     DWORD val = 0, type = 0, size = sizeof(val);
     LONG rc = RegQueryValueExW(hKey, L"SystemUsesLightTheme", NULL, &type, (LPBYTE)&val, &size);
@@ -783,7 +689,6 @@ static void AddOrRefreshTrayIcon(HWND hwnd) {
         g_trayRetries = 0;
         KillTimer(hwnd, TIMER_TRAY_RETRY);
     } else if (!g_trayAdded && g_trayRetries < TRAY_RETRY_MAX) {
-        /* Early Windows login: Explorer tray may not be ready yet -> retry cleanly */
         g_trayRetries++;
         SetTimer(hwnd, TIMER_TRAY_RETRY, TRAY_RETRY_MS, NULL);
     }
@@ -832,27 +737,9 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     }
 
     switch (msg) {
-    case WM_APP_SWITCH_TRIGGER:
-        StartMonitoring();
-        return 0;
-
-    case WM_APP_RALT_SWITCH:
-        SwitchToNextLanguageProfile();
-        return 0;
-
     case WM_APP_RELOAD_CONFIG:
-        g_rightAltSwitch = LoadRightAltSwitchPref();
+        InterlockedExchange(&g_rightAltSwitch, LoadRightAltSwitchPref() ? 1 : 0);
         g_raltSwallowing = FALSE;
-        return 0;
-
-    case WM_APP_MONITOR_NOW:
-        if (g_monitoring) {
-            MonitorStep();
-        }
-        return 0;
-
-    case WM_APP_CANCEL_PENDING:
-        StopMonitoring();
         return 0;
 
     case WM_APP_QUIT_SIGNAL:
@@ -879,15 +766,6 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         return 0;
 
     case WM_TIMER:
-        if (wParam == TIMER_MONITOR) {
-            MonitorStep();
-            return 0;
-        }
-        if (wParam == TIMER_DELAYED_MONITOR) {
-            KillTimer(hwnd, TIMER_DELAYED_MONITOR);
-            StartMonitoring();
-            return 0;
-        }
         if (wParam == TIMER_TRAY_RETRY) {
             AddOrRefreshTrayIcon(hwnd);
             return 0;
@@ -898,24 +776,29 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU) {
             ShowTrayMenu(hwnd);
         } else if (lParam == WM_LBUTTONDBLCLK) {
-            g_enabled = !g_enabled;
-            if (!g_enabled) StopMonitoring();
+            LONG nextVal = g_enabled ? 0 : 1;
+            InterlockedExchange(&g_enabled, nextVal);
+            if (!nextVal) ResetHookState();
             UpdateTrayState();
         }
         return 0;
 
     case WM_COMMAND:
         switch (LOWORD(wParam)) {
-        case ID_MENU_ENABLE:
-            g_enabled = !g_enabled;
-            if (!g_enabled) ResetHookState();
+        case ID_MENU_ENABLE: {
+            LONG nextVal = g_enabled ? 0 : 1;
+            InterlockedExchange(&g_enabled, nextVal);
+            if (!nextVal) ResetHookState();
             UpdateTrayState();
             break;
-        case ID_MENU_RALT_SWITCH:
-            g_rightAltSwitch = !g_rightAltSwitch;
+        }
+        case ID_MENU_RALT_SWITCH: {
+            LONG nextVal = g_rightAltSwitch ? 0 : 1;
+            InterlockedExchange(&g_rightAltSwitch, nextVal);
             g_raltSwallowing = FALSE;
-            SaveRightAltSwitchPref(g_rightAltSwitch);
+            SaveRightAltSwitchPref(nextVal != 0);
             break;
+        }
         case ID_MENU_STARTUP:
             SetStartupEnabled(!IsStartupEnabled());
             break;
@@ -926,7 +809,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         return 0;
 
     case WM_DESTROY:
-        StopMonitoring();
+        ResetHookState();
         KillTimer(hwnd, TIMER_TRAY_RETRY);
         WTSUnRegisterSessionNotification(hwnd);
         if (g_trayAdded) {
@@ -988,14 +871,22 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     }
 
     SyncStartupPathIfNeeded();
-    g_rightAltSwitch = LoadRightAltSwitchPref();
+    InterlockedExchange(&g_rightAltSwitch, LoadRightAltSwitchPref() ? 1 : 0);
     g_msgTaskbar = RegisterWindowMessageW(L"TaskbarCreated");
 
-    HRESULT hrCom = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
-    if (SUCCEEDED(hrCom)) {
-        CoCreateInstance(&CLSID_TF_InputProcessorProfiles, NULL, CLSCTX_INPROC_SERVER,
-                         &IID_ITfInputProcessorProfileMgr, (void **)&g_profileMgr);
+    g_hWorkEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
+    if (!g_hWorkEvent) {
+        CloseHandle(hMutex);
+        return 1;
     }
+
+    g_hWorkerThread = CreateThread(NULL, 0, WorkerThreadProc, NULL, 0, NULL);
+    if (!g_hWorkerThread) {
+        CloseHandle(g_hWorkEvent);
+        CloseHandle(hMutex);
+        return 1;
+    }
+    SetThreadPriority(g_hWorkerThread, THREAD_PRIORITY_ABOVE_NORMAL);
 
     WNDCLASSEXW wc;
     ZeroMemory(&wc, sizeof(wc));
@@ -1005,6 +896,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_APP_ACTIVE_WHITE));
     wc.lpszClassName = CLASS_NAME;
     if (!RegisterClassExW(&wc)) {
+        SignalWorker(WORK_QUIT);
+        WaitForSingleObject(g_hWorkerThread, 1000);
+        CloseHandle(g_hWorkerThread);
+        CloseHandle(g_hWorkEvent);
         CloseHandle(hMutex);
         return 1;
     }
@@ -1012,6 +907,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     g_hwnd = CreateWindowExW(0, CLASS_NAME, L"AutoHangul", WS_OVERLAPPED,
                              0, 0, 0, 0, NULL, NULL, hInstance, NULL);
     if (!g_hwnd) {
+        SignalWorker(WORK_QUIT);
+        WaitForSingleObject(g_hWorkerThread, 1000);
+        CloseHandle(g_hWorkerThread);
+        CloseHandle(g_hWorkEvent);
         CloseHandle(hMutex);
         return 1;
     }
@@ -1023,6 +922,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     g_kbHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, hInstance, 0);
     if (!g_kbHook) {
         DestroyWindow(g_hwnd);
+        SignalWorker(WORK_QUIT);
+        WaitForSingleObject(g_hWorkerThread, 1000);
+        CloseHandle(g_hWorkerThread);
+        CloseHandle(g_hWorkEvent);
         CloseHandle(hMutex);
         return 1;
     }
@@ -1036,13 +939,10 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     }
 
     UnhookWindowsHookEx(g_kbHook);
-    if (g_profileMgr) {
-        ITfInputProcessorProfileMgr_Release(g_profileMgr);
-        g_profileMgr = NULL;
-    }
-    if (SUCCEEDED(hrCom)) {
-        CoUninitialize();
-    }
+    SignalWorker(WORK_QUIT);
+    WaitForSingleObject(g_hWorkerThread, 1000);
+    CloseHandle(g_hWorkerThread);
+    CloseHandle(g_hWorkEvent);
     CloseHandle(hMutex);
     return 0;
 }
