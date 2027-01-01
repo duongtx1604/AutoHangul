@@ -2,6 +2,16 @@
 
 All notable changes to **AutoHangul** will be documented in this file.
 
+## [1.1.0] - 2026-01-01
+
+### Added
+- **Optional 1-Key `Right Alt` Language Switching** (`Right Alt switches language` toggle in system tray menu, persisted in `HKCU\Software\AutoHangul\RightAltSwitchLang`):
+  - Repurposes `Right Alt` (`VK_HANGUL` / `VK_RMENU`) to switch directly between input languages (e.g., `Korean (가)` ↔ `Vietnamese`) just like `Left Alt + Shift`.
+  - Hybrid zero-glitch switching engine: uses official Windows TSF COM (`ITfInputProcessorProfileMgr::ActivateProfile` with `TF_IPPMF_FORSESSION`) for Win32 / RichEdit / Office / UWP (0 ms, zero menu-bar flicker) and Windows' native `Shift+Alt` pipeline for Chromium / Electron (`Chrome`, `Edge`, `VS Code`).
+  - Automatically suppresses key auto-repeat while holding `Right Alt` and preserves `Ctrl + Right Alt` (`AltGr` / system shortcuts).
+- New CLI flags: `--enable-ralt-switch` and `--disable-ralt-switch` (live-reloads running instance).
+- Automated 24-case E2E test suite (`tests/e2e_right_alt_switch.c` + Chromium suite) covering `Right Alt` language switching.
+
 ## [1.0.0] - 2026-01-01
 
 ### Added

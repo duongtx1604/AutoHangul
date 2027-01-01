@@ -28,8 +28,8 @@ Khi bạn dùng **Tiếng Hàn (`한국어` — Microsoft IME)** song song với
 ## AutoHangul giải quyết triệt để
 
 - **Tự động chuyển ngay sang `가` (< 2 ms):** Mỗi khi bạn bấm `Left Alt + Shift` hoặc `Win + Space` sang tiếng Hàn, AutoHangul ép ngay bộ gõ sang Hangul (`가`) nhanh tới mức không thể cảm nhận độ trễ.
-- **Giữ nguyên `Right Alt` (`한/영`):** Đang ở tiếng Hàn bạn vẫn bấm `Right Alt` đổi qua lại `가 ↔ A` hoàn toàn bình thường.
-- **Viết bằng C thuần Win32:** Siêu nhẹ (~145 KB), không cần cài .NET hay AutoHotkey, **0% CPU khi chờ**, 100% offline.
+- **Tùy chọn đổi ngôn ngữ 1 phím bằng `Right Alt` (`Right Alt switches language`):** Bạn có thể giữ mặc định (`Right Alt` đổi `가 ↔ A`), **hoặc bật tùy chọn này** trong menu khay hệ thống để bấm **`Right Alt`** chuyển thẳng giữa **Tiếng Hàn (`가`) ↔ Tiếng Việt / ngôn ngữ khác** giống hệt `Left Alt + Shift` chỉ bằng 1 phím duy nhất!
+- **Viết bằng C thuần Win32:** Siêu nhẹ (~150 KB, RAM riêng chỉ ~2.6 MB), không cần cài .NET hay AutoHotkey, **0% CPU khi chờ**, 100% offline.
 - **Icon đơn sắc chuẩn Windows 11:** Icon chữ `가` màu trắng tối giản đồng bộ hoàn hảo với các icon hệ thống của Windows 11 (và tự chuyển màu tối khi dùng Light Mode).
 - **Tự khởi động cực kỳ ổn định:** Đồng bộ cả `HKCU\...\Run` lẫn cờ `StartupApproved` của Task Manager, tự cập nhật đường dẫn nếu bạn di chuyển file `.exe`, tự phục hồi sau khi máy ngủ (Sleep) hoặc khóa màn hình (Lock).
 - **Đã kiểm thử E2E 30/30 kịch bản** trên Win32 Edit, RichEdit50W (TSF) và Google Chrome (Chromium/Electron).
@@ -39,6 +39,7 @@ Khi bạn dùng **Tiếng Hàn (`한국어` — Microsoft IME)** song song với
 1. Tải **`AutoHangul.exe`** từ mục [**Releases**](https://github.com/duongtx1604/AutoHangul/releases/latest) và chạy trực tiếp (không cần cài đặt).
 2. Bấm chuột phải vào biểu tượng **`가`** màu trắng ở khay hệ thống (System Tray):
    - **Active (Auto Hangul):** Bật / tạm dừng (hoặc nhấp đúp vào icon).
+   - **Right Alt switches language:** Tùy chọn biến phím `Right Alt` thành phím đổi ngôn ngữ (`Hàn 가 ↔ Việt`) giống `Left Alt + Shift`.
    - **Start with Windows:** Tự khởi động cùng Windows.
    - **Exit:** Thoát hoàn toàn.
 

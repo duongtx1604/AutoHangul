@@ -1,5 +1,11 @@
+#define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <objbase.h>
+#pragma warning(push)
+#pragma warning(disable: 4201)
+#include <msctf.h>
+#pragma warning(pop)
 #include <imm.h>
 #include <shellapi.h>
 #include <mmsystem.h>
@@ -8,6 +14,8 @@
 #include "resource.h"
 
 #pragma comment(lib, "user32.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "uuid.lib")
 #pragma comment(lib, "imm32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -35,37 +43,46 @@
 #define WM_APP_MONITOR_NOW    (WM_APP + 3)
 #define WM_APP_CANCEL_PENDING (WM_APP + 4)
 #define WM_APP_QUIT_SIGNAL    (WM_APP + 5)
+#define WM_APP_RALT_SWITCH    (WM_APP + 6)
+#define WM_APP_RELOAD_CONFIG  (WM_APP + 7)
 
 #define TIMER_MONITOR         1
 #define TIMER_TRAY_RETRY      2
+#define TIMER_DELAYED_MONITOR 3
 #define MONITOR_INTERVAL_MS   2
 #define MONITOR_DURATION_MS   250
 #define FALLBACK_MIN_ELAPSED  45
+#define CHROMIUM_SETTLE_MS    20
 #define TRAY_RETRY_MS         1000
 #define TRAY_RETRY_MAX        30
 
 #define ID_TRAY_ICON          1001
 #define ID_MENU_ENABLE        2001
-#define ID_MENU_STARTUP       2002
-#define ID_MENU_EXIT          2003
+#define ID_MENU_RALT_SWITCH   2002
+#define ID_MENU_STARTUP       2003
+#define ID_MENU_EXIT          2004
 
 static const wchar_t CLASS_NAME[]        = L"AutoHangulHiddenWnd";
 static const wchar_t MUTEX_NAME[]        = L"Local\\AutoHangulSingleInstance";
 static const wchar_t RUN_KEY_PATH[]      = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 static const wchar_t APPROVED_KEY_PATH[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 static const wchar_t THEME_KEY_PATH[]    = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+static const wchar_t CONFIG_KEY_PATH[]   = L"Software\\AutoHangul";
 static const wchar_t RUN_VAL_NAME[]      = L"AutoHangul";
+static const wchar_t CFG_RALT_VAL_NAME[] = L"RightAltSwitchLang";
 
-static HINSTANCE       g_hInst           = NULL;
-static HWND            g_hwnd            = NULL;
-static HHOOK           g_kbHook          = NULL;
-static UINT            g_msgTaskbar      = 0;
-static BOOL            g_enabled         = TRUE;
-static BOOL            g_trayAdded       = FALSE;
-static int             g_trayRetries     = 0;
-static HICON           g_iconActive      = NULL;
-static HICON           g_iconPaused      = NULL;
-static NOTIFYICONDATAW g_nid             = {0};
+static HINSTANCE       g_hInst             = NULL;
+static HWND            g_hwnd              = NULL;
+static HHOOK           g_kbHook            = NULL;
+static UINT            g_msgTaskbar        = 0;
+static BOOL            g_enabled           = TRUE;
+static BOOL            g_rightAltSwitch    = FALSE;
+static BOOL            g_trayAdded         = FALSE;
+static int             g_trayRetries       = 0;
+static HICON           g_iconActive        = NULL;
+static HICON           g_iconPaused        = NULL;
+static NOTIFYICONDATAW g_nid               = {0};
+static ITfInputProcessorProfileMgr *g_profileMgr = NULL;
 
 /* Low-level keyboard hook state (main thread only, zero blocking calls) */
 static BOOL            g_laltDown        = FALSE;
@@ -73,6 +90,7 @@ static BOOL            g_shiftDown       = FALSE;
 static BOOL            g_winDown         = FALSE;
 static BOOL            g_comboArmed      = FALSE;
 static BOOL            g_comboPolluted   = FALSE;
+static BOOL            g_raltSwallowing  = FALSE;
 
 /* Active language-switch monitoring state */
 static BOOL            g_monitoring      = FALSE;
@@ -89,14 +107,16 @@ typedef struct {
     LANGID lang;
 } FocusInfo;
 
+static void StartMonitoring(void);
 static void StopMonitoring(void);
 
 static void ResetHookState(void) {
-    g_laltDown      = FALSE;
-    g_shiftDown     = FALSE;
-    g_winDown       = FALSE;
-    g_comboArmed    = FALSE;
-    g_comboPolluted = FALSE;
+    g_laltDown       = FALSE;
+    g_shiftDown      = FALSE;
+    g_winDown        = FALSE;
+    g_comboArmed     = FALSE;
+    g_comboPolluted  = FALSE;
+    g_raltSwallowing = FALSE;
     StopMonitoring();
 }
 
@@ -177,6 +197,186 @@ static void SendHangulKey(HKL hkl) {
     SendInput(2, inputs, sizeof(INPUT));
 }
 
+static BOOL IsChromiumWindow(HWND hwnd) {
+    if (!hwnd) return FALSE;
+    wchar_t cls[32] = {0};
+    if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) <= 0) return FALSE;
+    /* Matches Chrome, Edge, Brave, Electron, VS Code, Discord, Slack, etc. */
+    static const wchar_t kPrefix[] = L"Chrome_WidgetWin_";
+    for (int i = 0; kPrefix[i] != L'\0'; i++) {
+        if (cls[i] != kPrefix[i]) return FALSE;
+    }
+    return TRUE;
+}
+
+static void SendLeftAltShiftBurst(void) {
+    INPUT inputs[4];
+    ZeroMemory(inputs, sizeof(inputs));
+
+    inputs[0].type = INPUT_KEYBOARD;
+    inputs[0].ki.wVk = VK_LSHIFT;
+    inputs[0].ki.wScan = 0x2A;
+    inputs[0].ki.dwExtraInfo = INJECTED_TAG;
+
+    inputs[1].type = INPUT_KEYBOARD;
+    inputs[1].ki.wVk = VK_LMENU;
+    inputs[1].ki.wScan = 0x38;
+    inputs[1].ki.dwExtraInfo = INJECTED_TAG;
+
+    inputs[2].type = INPUT_KEYBOARD;
+    inputs[2].ki.wVk = VK_LMENU;
+    inputs[2].ki.wScan = 0x38;
+    inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
+    inputs[2].ki.dwExtraInfo = INJECTED_TAG;
+
+    inputs[3].type = INPUT_KEYBOARD;
+    inputs[3].ki.wVk = VK_LSHIFT;
+    inputs[3].ki.wScan = 0x2A;
+    inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
+    inputs[3].ki.dwExtraInfo = INJECTED_TAG;
+
+    SendInput(4, inputs, sizeof(INPUT));
+}
+
+static BOOL ProfilesEqual(const TF_INPUTPROCESSORPROFILE *a, const TF_INPUTPROCESSORPROFILE *b) {
+    if (a->dwProfileType != b->dwProfileType || a->langid != b->langid) {
+        return FALSE;
+    }
+    if (a->dwProfileType == TF_PROFILETYPE_INPUTPROCESSOR) {
+        return IsEqualGUID(&a->clsid, &b->clsid) && IsEqualGUID(&a->guidProfile, &b->guidProfile);
+    }
+    return (a->hkl == b->hkl);
+}
+
+static BOOL IsAltShiftHotkeyEnabled(void) {
+    HKEY hKey = NULL;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Keyboard Layout\\Toggle", 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+        return TRUE; /* Windows default is Left Alt + Shift ("1") */
+    }
+    wchar_t val[16] = {0};
+    DWORD type = 0, bytes = sizeof(val);
+    LONG rc = RegQueryValueExW(hKey, L"Language Hotkey", NULL, &type, (LPBYTE)val, &bytes);
+    if (rc != ERROR_SUCCESS) {
+        bytes = sizeof(val);
+        rc = RegQueryValueExW(hKey, L"Hotkey", NULL, &type, (LPBYTE)val, &bytes);
+    }
+    RegCloseKey(hKey);
+    if (rc != ERROR_SUCCESS) return TRUE;
+    return (val[0] == L'1');
+}
+
+/*
+ * Switch active input language cleanly across every Windows 10/11 app:
+ * - Chromium/Electron (Chrome_WidgetWin_*): uses native Left Alt+Shift pipeline so Chromium's
+ *   TSFBridgeImpl syncs IME conversion mode cleanly.
+ * - Win32 / RichEdit / Office / UWP: uses official TSF ITfInputProcessorProfileMgr::ActivateProfile
+ *   (0 ms, zero synthetic keystrokes, zero Alt-menu flicker).
+ */
+static void SwitchToNextLanguageProfile(void) {
+    if (!g_enabled) return;
+
+    FocusInfo info;
+    GetActiveFocusInfo(&info);
+
+    if (IsChromiumWindow(info.fg) && IsAltShiftHotkeyEnabled()) {
+        SendLeftAltShiftBurst();
+        if (g_hwnd) {
+            SetTimer(g_hwnd, TIMER_DELAYED_MONITOR, CHROMIUM_SETTLE_MS, NULL);
+        } else {
+            StartMonitoring();
+        }
+        return;
+    }
+
+    if (!g_profileMgr) {
+        SendLeftAltShiftBurst();
+        StartMonitoring();
+        return;
+    }
+
+    TF_INPUTPROCESSORPROFILE list[32];
+    int count = 0;
+    IEnumTfInputProcessorProfiles *en = NULL;
+    if (SUCCEEDED(ITfInputProcessorProfileMgr_EnumProfiles(g_profileMgr, 0, &en)) && en) {
+        TF_INPUTPROCESSORPROFILE batch[16];
+        ULONG fetched = 0;
+        while (SUCCEEDED(IEnumTfInputProcessorProfiles_Next(en, 16, batch, &fetched)) && fetched > 0) {
+            for (ULONG i = 0; i < fetched && count < 32; i++) {
+                if ((batch[i].dwFlags & TF_IPP_FLAG_ENABLED) &&
+                    IsEqualGUID(&batch[i].catid, &GUID_TFCAT_TIP_KEYBOARD)) {
+                    list[count++] = batch[i];
+                }
+            }
+        }
+        IEnumTfInputProcessorProfiles_Release(en);
+    }
+
+    if (count < 2) {
+        SendLeftAltShiftBurst();
+        StartMonitoring();
+        return;
+    }
+
+    TF_INPUTPROCESSORPROFILE active;
+    ZeroMemory(&active, sizeof(active));
+    BOOL hasActive = SUCCEEDED(ITfInputProcessorProfileMgr_GetActiveProfile(
+        g_profileMgr, &GUID_TFCAT_TIP_KEYBOARD, &active));
+
+    int curIdx = -1;
+    if (info.lang != 0) {
+        for (int i = 0; i < count; i++) {
+            if (list[i].langid == info.lang) {
+                if (hasActive && ProfilesEqual(&list[i], &active)) {
+                    curIdx = i;
+                    break;
+                }
+                if (curIdx < 0) curIdx = i;
+            }
+        }
+    }
+    if (curIdx < 0 && hasActive) {
+        for (int i = 0; i < count; i++) {
+            if (ProfilesEqual(&list[i], &active)) {
+                curIdx = i;
+                break;
+            }
+        }
+    }
+    if (curIdx < 0) {
+        for (int i = 0; i < count; i++) {
+            if (list[i].dwFlags & TF_IPP_FLAG_ACTIVE) {
+                curIdx = i;
+                break;
+            }
+        }
+    }
+    if (curIdx < 0) curIdx = 0;
+
+    int nextIdx = (curIdx + 1) % count;
+    const TF_INPUTPROCESSORPROFILE *next = &list[nextIdx];
+
+    HRESULT hr = ITfInputProcessorProfileMgr_ActivateProfile(
+        g_profileMgr,
+        next->dwProfileType,
+        next->langid,
+        &next->clsid,
+        &next->guidProfile,
+        next->hkl,
+        TF_IPPMF_FORSESSION | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE);
+
+    if (FAILED(hr)) {
+        SendLeftAltShiftBurst();
+        StartMonitoring();
+        return;
+    }
+
+    if (next->langid == LANG_KOREAN_ID) {
+        StartMonitoring();
+    } else {
+        StopMonitoring();
+    }
+}
+
 static BOOL AreSwitchModifiersDown(void) {
     return ((GetAsyncKeyState(VK_LMENU)  & 0x8000) != 0) ||
            ((GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0) ||
@@ -190,6 +390,7 @@ static void StopMonitoring(void) {
     g_sentFallback    = FALSE;
     if (g_hwnd) {
         KillTimer(g_hwnd, TIMER_MONITOR);
+        KillTimer(g_hwnd, TIMER_DELAYED_MONITOR);
     }
     if (g_hiResTimerOn) {
         timeEndPeriod(1);
@@ -329,13 +530,32 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
                     PostMessageW(g_hwnd, WM_APP_SWITCH_TRIGGER, 0, 0);
                 }
             } else if (vk == VK_HANGUL || vk == VK_RMENU) {
-                /* User manually pressed Right Alt / Han-Eng: cancel monitoring immediately */
-                if (isDown && g_monitoring) {
-                    PostMessageW(g_hwnd, WM_APP_CANCEL_PENDING, 0, 0);
-                }
-                if (g_laltDown || g_shiftDown) {
-                    g_comboPolluted = TRUE;
-                    g_comboArmed = FALSE;
+                if (g_rightAltSwitch) {
+                    /* Do not hijack Ctrl+RightAlt (AltGr / system shortcuts) */
+                    BOOL ctrlDown = ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0);
+                    if (isDown) {
+                        if (!g_raltSwallowing && !ctrlDown && !g_laltDown && !g_shiftDown && !g_winDown) {
+                            g_raltSwallowing = TRUE;
+                            PostMessageW(g_hwnd, WM_APP_RALT_SWITCH, 0, 0);
+                            return 1;
+                        }
+                        if (g_raltSwallowing) {
+                            /* Eat key auto-repeat while Right Alt is held */
+                            return 1;
+                        }
+                    } else if (isUp && g_raltSwallowing) {
+                        g_raltSwallowing = FALSE;
+                        return 1;
+                    }
+                } else {
+                    /* Default mode: Right Alt manually toggles Hangul <-> English */
+                    if (isDown && g_monitoring) {
+                        PostMessageW(g_hwnd, WM_APP_CANCEL_PENDING, 0, 0);
+                    }
+                    if (g_laltDown || g_shiftDown) {
+                        g_comboPolluted = TRUE;
+                        g_comboArmed = FALSE;
+                    }
                 }
             } else {
                 if (isDown && (g_laltDown || g_shiftDown)) {
@@ -352,6 +572,32 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
         }
     }
     return CallNextHookEx(g_kbHook, nCode, wParam, lParam);
+}
+
+/* ============================================================================
+ * Persistent User Preferences (HKCU\Software\AutoHangul)
+ * ============================================================================ */
+
+static BOOL LoadRightAltSwitchPref(void) {
+    HKEY hKey = NULL;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, CONFIG_KEY_PATH, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+        return FALSE;
+    }
+    DWORD val = 0, type = 0, size = sizeof(val);
+    LONG rc = RegQueryValueExW(hKey, CFG_RALT_VAL_NAME, NULL, &type, (LPBYTE)&val, &size);
+    RegCloseKey(hKey);
+    return (rc == ERROR_SUCCESS && type == REG_DWORD && val != 0);
+}
+
+static BOOL SaveRightAltSwitchPref(BOOL enable) {
+    HKEY hKey = NULL;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, CONFIG_KEY_PATH, 0, NULL, 0, KEY_SET_VALUE, NULL, &hKey, NULL) != ERROR_SUCCESS) {
+        return FALSE;
+    }
+    DWORD val = enable ? 1 : 0;
+    LONG rc = RegSetValueExW(hKey, CFG_RALT_VAL_NAME, 0, REG_DWORD, (const BYTE *)&val, sizeof(val));
+    RegCloseKey(hKey);
+    return (rc == ERROR_SUCCESS);
 }
 
 /* ============================================================================
@@ -562,6 +808,9 @@ static void ShowTrayMenu(HWND hwnd) {
 
     AppendMenuW(hMenu, MF_STRING | (g_enabled ? MF_CHECKED : MF_UNCHECKED),
                 ID_MENU_ENABLE, L"Active (Auto Hangul)");
+    AppendMenuW(hMenu, MF_STRING | (g_rightAltSwitch ? MF_CHECKED : MF_UNCHECKED),
+                ID_MENU_RALT_SWITCH, L"Right Alt switches language");
+    AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(hMenu, MF_STRING | (IsStartupEnabled() ? MF_CHECKED : MF_UNCHECKED),
                 ID_MENU_STARTUP, L"Start with Windows");
     AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
@@ -585,6 +834,15 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     switch (msg) {
     case WM_APP_SWITCH_TRIGGER:
         StartMonitoring();
+        return 0;
+
+    case WM_APP_RALT_SWITCH:
+        SwitchToNextLanguageProfile();
+        return 0;
+
+    case WM_APP_RELOAD_CONFIG:
+        g_rightAltSwitch = LoadRightAltSwitchPref();
+        g_raltSwallowing = FALSE;
         return 0;
 
     case WM_APP_MONITOR_NOW:
@@ -625,6 +883,11 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
             MonitorStep();
             return 0;
         }
+        if (wParam == TIMER_DELAYED_MONITOR) {
+            KillTimer(hwnd, TIMER_DELAYED_MONITOR);
+            StartMonitoring();
+            return 0;
+        }
         if (wParam == TIMER_TRAY_RETRY) {
             AddOrRefreshTrayIcon(hwnd);
             return 0;
@@ -645,8 +908,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         switch (LOWORD(wParam)) {
         case ID_MENU_ENABLE:
             g_enabled = !g_enabled;
-            if (!g_enabled) StopMonitoring();
+            if (!g_enabled) ResetHookState();
             UpdateTrayState();
+            break;
+        case ID_MENU_RALT_SWITCH:
+            g_rightAltSwitch = !g_rightAltSwitch;
+            g_raltSwallowing = FALSE;
+            SaveRightAltSwitchPref(g_rightAltSwitch);
             break;
         case ID_MENU_STARTUP:
             SetStartupEnabled(!IsStartupEnabled());
@@ -697,6 +965,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
                 rc = SetStartupEnabled(TRUE) ? 0 : 1;
             } else if (lstrcmpiW(argv[i], L"--remove-startup") == 0) {
                 rc = SetStartupEnabled(FALSE) ? 0 : 1;
+            } else if (lstrcmpiW(argv[i], L"--enable-ralt-switch") == 0) {
+                rc = SaveRightAltSwitchPref(TRUE) ? 0 : 1;
+                HWND existing = FindWindowW(CLASS_NAME, NULL);
+                if (existing) PostMessageW(existing, WM_APP_RELOAD_CONFIG, 0, 0);
+            } else if (lstrcmpiW(argv[i], L"--disable-ralt-switch") == 0) {
+                rc = SaveRightAltSwitchPref(FALSE) ? 0 : 1;
+                HWND existing = FindWindowW(CLASS_NAME, NULL);
+                if (existing) PostMessageW(existing, WM_APP_RELOAD_CONFIG, 0, 0);
             }
         }
         LocalFree(argv);
@@ -712,7 +988,14 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     }
 
     SyncStartupPathIfNeeded();
+    g_rightAltSwitch = LoadRightAltSwitchPref();
     g_msgTaskbar = RegisterWindowMessageW(L"TaskbarCreated");
+
+    HRESULT hrCom = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (SUCCEEDED(hrCom)) {
+        CoCreateInstance(&CLSID_TF_InputProcessorProfiles, NULL, CLSCTX_INPROC_SERVER,
+                         &IID_ITfInputProcessorProfileMgr, (void **)&g_profileMgr);
+    }
 
     WNDCLASSEXW wc;
     ZeroMemory(&wc, sizeof(wc));
@@ -753,6 +1036,13 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     }
 
     UnhookWindowsHookEx(g_kbHook);
+    if (g_profileMgr) {
+        ITfInputProcessorProfileMgr_Release(g_profileMgr);
+        g_profileMgr = NULL;
+    }
+    if (SUCCEEDED(hrCom)) {
+        CoUninitialize();
+    }
     CloseHandle(hMutex);
     return 0;
 }

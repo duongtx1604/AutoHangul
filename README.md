@@ -38,8 +38,10 @@ Windows 10/11 provides **no built-in setting** to remove the English (`A`) sub-m
 **AutoHangul** is a tiny, zero-dependency native **Win32 C** tray utility built specifically for **multilingual Windows users who type Korean alongside other input methods**.
 
 - **Instant Hangul on language switch:** Whenever you switch to Korean via **`Left Alt + Shift`** or **`Win + Space`**, AutoHangul automatically forces Microsoft Korean IME into **Hangul (`가`)** mode within **< 2 ms** — imperceptible even for fast typists.
-- **`Right Alt` (`한/영`) still works 100% normally:** While in Korean, tap `Right Alt` anytime to toggle between `가` and `A` freely. AutoHangul never fights your manual `Right Alt` toggle.
-- **Zero shortcut interference:** Chorded shortcuts like `Alt + Shift + F` (format code in VS Code) are ignored so they never misfire.
+- **`Right Alt` (`한/영`) — your choice of two modes:**
+  - **Default mode:** `Right Alt` toggles `가 ↔ A` inside Korean normally (AutoHangul never interferes).
+  - **Optional 1-Key Language Switch mode (*Right Alt switches language*):** Repurposes `Right Alt` (`한/영`) into a single-key language switcher (just like `Left Alt + Shift`) — tap `Right Alt` once to flip directly between **Korean (`가`) ↔ Vietnamese / Japanese / Chinese / English** with zero 2-key chord! Works across Win32, TSF (via `ITfInputProcessorProfileMgr::ActivateProfile`), and Chromium/Electron (`Chrome`, `Edge`, `VS Code`).
+- **Zero shortcut interference:** Chorded shortcuts like `Alt + Shift + F` (format code in VS Code) and `Ctrl + Right Alt` (`AltGr`) are preserved and never misfire.
 - **Works everywhere on Windows 10 & 11:** Tested across classic Win32 controls, modern TSF (`RichEdit50W`, Word, Notepad), Chromium & Electron apps (`Chrome`, `Edge`, `VS Code`, `Discord`, `Slack`, `Notion`), and UWP apps (`CoreWindow`).
 - **Native Windows 11 Fluent tray icon:** Crisp flat monochrome white `가` icon matching Windows 11's native taskbar icons (Wi-Fi, Volume, Battery), with automatic light-taskbar adaptation and a Fluent diagonal-slash icon when paused.
 - **Rock-solid Windows Startup:** Handles `HKCU\...\Run`, syncs Windows Task Manager's `StartupApproved` flag, auto-updates its path if you move the portable `.exe`, retries gracefully on slow logins, and recovers cleanly after sleep/wake or lock/unlock.
@@ -53,6 +55,7 @@ Windows 10/11 provides **no built-in setting** to remove the English (`A`) sub-m
 2. Put `AutoHangul.exe` anywhere you keep portable tools (e.g., `D:\Tools\AutoHangul\AutoHangul.exe`) and double-click it.
 3. Right-click the white **`가`** icon in the Windows system tray:
    - **Active (Auto Hangul)** — pause or resume anytime (double-click the tray icon for a quick toggle).
+   - **Right Alt switches language** — optional 1-key mode: pressing `Right Alt` (`한/영`) switches input languages (e.g., `Korean (가)` ↔ `Vietnamese`) instead of `가 ↔ A`.
    - **Start with Windows** — launch automatically at every Windows login.
    - **Exit** — unhook cleanly and exit.
 
@@ -61,10 +64,12 @@ Windows 10/11 provides **no built-in setting** to remove the English (`A`) sub-m
 For scripting or automated setups:
 
 ```powershell
-AutoHangul.exe --install-startup   # Enable Windows login startup (Run + Task Manager approval)
-AutoHangul.exe --remove-startup    # Remove startup entries cleanly
-AutoHangul.exe --stop              # Gracefully exit a running instance
-AutoHangul.exe --status            # Exit code 0 if running, 1 if not running
+AutoHangul.exe --install-startup      # Enable Windows login startup (Run + Task Manager approval)
+AutoHangul.exe --remove-startup       # Remove startup entries cleanly
+AutoHangul.exe --enable-ralt-switch   # Enable optional 1-key Right Alt language switching
+AutoHangul.exe --disable-ralt-switch  # Restore default Right Alt (가 ↔ A) behavior
+AutoHangul.exe --stop                 # Gracefully exit a running instance
+AutoHangul.exe --status               # Exit code 0 if running, 1 if not running
 ```
 
 ---
