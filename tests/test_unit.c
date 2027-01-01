@@ -1,0 +1,380 @@
+#include "test_framework.h"
+#include "core.h"
+
+static AhKeyEvent MakeKey(DWORD vk, BOOL down, BOOL osLAlt, BOOL osShift, BOOL osWin, BOOL osCtrl, DWORD timeMs) {
+    AhKeyEvent e;
+    ZeroMemory(&e, sizeof(e));
+    e.vkCode = vk;
+    e.isDown = down;
+    e.isUp   = !down;
+    e.osLAltDown = osLAlt;
+    e.osShiftDown = osShift;
+    e.osWinDown = osWin;
+    e.osCtrlDown = osCtrl;
+    e.timeMs = timeMs;
+    return e;
+}
+
+/* --- Hook State Machine Unit Tests --- */
+
+static void test_lalt_shift_alt_first(void) {
+    AhHookState st; AhHook_Reset(&st);
+    AhKeyEvent e; AhHookResult r;
+
+    e = MakeKey(VK_LMENU, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE);
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_PASS);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+
+    e = MakeKey(VK_LSHIFT, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE);
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+    TF_ASSERT(st.comboArmed);
+
+    e = MakeKey(VK_LSHIFT, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE);
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.action, AH_ACT_LANG_SWITCH);
+
+    e = MakeKey(VK_LMENU, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE);
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+}
+
+static void test_lalt_shift_shift_first_and_alt_released_first(void) {
+    AhHookState st; AhHook_Reset(&st);
+    AhKeyEvent e; AhHookResult r;
+
+    e = MakeKey(VK_LSHIFT, TRUE, FALSE, TRUE, FALSE, FALSE, FALSE);
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey(VK_LMENU, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE);
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey(VK_LMENU, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE);
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.action, AH_ACT_LANG_SWITCH);
+
+    e = MakeKey(VK_LSHIFT, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE);
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+}
+
+static void test_lalt_rshift_also_triggers(void) {
+    AhHookState st; AhHook_Reset(&st);
+    AhKeyEvent e; AhHookResult r;
+
+    e = MakeKey(VK_LMENU, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE);
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey(VK_RSHIFT, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE);
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey(VK_RSHIFT, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE);
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.action, AH_ACT_LANG_SWITCH);
+}
+
+static void test_win_space_triggers(void) {
+    AhHookState st; AhHook_Reset(&st);
+    AhKeyEvent e; AhHookResult r;
+
+    e = MakeKey(VK_LWIN, TRUE, FALSE, FALSE, TRUE, FALSE, FALSE);
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey(VK_SPACE, TRUE, FALSE, FALSE, TRUE, FALSE, FALSE);
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+    e = MakeKey(VK_SPACE, FALSE, FALSE, FALSE, TRUE, FALSE, FALSE);
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.action, AH_ACT_LANG_SWITCH);
+}
+
+static void test_polluted_shortcut_alt_shift_f_ignored(void) {
+    AhHookState st; AhHook_Reset(&st);
+    AhKeyEvent e; AhHookResult r;
+
+    e = MakeKey(VK_LMENU, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE);
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey(VK_LSHIFT, TRUE, TRUE, TRUE, FALSE, FALSE, FALSE);
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey('F', TRUE, TRUE, TRUE, FALSE, FALSE, FALSE);
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey('F', FALSE, TRUE, TRUE, FALSE, FALSE, FALSE);
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey(VK_LSHIFT, FALSE, TRUE, FALSE, FALSE, FALSE, FALSE);
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+    e = MakeKey(VK_LMENU, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE);
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+}
+
+static void test_injected_keys_always_ignored(void) {
+    AhHookState st; AhHook_Reset(&st);
+    AhKeyEvent e = MakeKey(VK_HANGUL, TRUE, FALSE, FALSE, FALSE, FALSE, TRUE);
+    e.extraInfo = AH_INJECTED_TAG;
+    AhHookResult r = AhHook_ProcessKey(&st, &e, TRUE, TRUE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_PASS);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+}
+
+static void test_disabled_mode_passes_everything(void) {
+    AhHookState st; AhHook_Reset(&st);
+    AhKeyEvent e = MakeKey(VK_HANGUL, TRUE, FALSE, FALSE, FALSE, FALSE, TRUE);
+    AhHookResult r = AhHook_ProcessKey(&st, &e, FALSE, TRUE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_PASS);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+}
+
+static void test_ralt_default_off_never_swallows(void) {
+    AhHookState st; AhHook_Reset(&st);
+    AhKeyEvent e = MakeKey(VK_HANGUL, TRUE, FALSE, FALSE, FALSE, FALSE, TRUE);
+    AhHookResult r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_PASS);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+
+    /* Cancels active monitor if user manually presses Right Alt */
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, TRUE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_PASS);
+    TF_ASSERT_EQ(r.action, AH_ACT_CANCEL);
+}
+
+static void test_ralt_1key_swallows_repeat_and_vk_flip(void) {
+    AhHookState st; AhHook_Reset(&st);
+    AhKeyEvent e; AhHookResult r;
+
+    /* Press Right Alt in VIE (VK_RMENU) */
+    e = MakeKey(VK_RMENU, TRUE, FALSE, FALSE, FALSE, FALSE, 1000);
+    r = AhHook_ProcessKey(&st, &e, TRUE, TRUE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_SWALLOW);
+    TF_ASSERT_EQ(r.action, AH_ACT_RALT_SWITCH);
+
+    /* Key auto-repeat while held (+30ms, +60ms, +500ms) -> swallowed, NO second switch */
+    e.timeMs = 1030;
+    r = AhHook_ProcessKey(&st, &e, TRUE, TRUE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_SWALLOW);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+    e.timeMs = 1500;
+    r = AhHook_ProcessKey(&st, &e, TRUE, TRUE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_SWALLOW);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+
+    /* Release arrives as VK_HANGUL because layout switched mid-press -> STILL swallowed! */
+    e = MakeKey(VK_HANGUL, FALSE, FALSE, FALSE, FALSE, FALSE, 1550);
+    r = AhHook_ProcessKey(&st, &e, TRUE, TRUE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_SWALLOW);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+    TF_ASSERT(!st.raltSwallowing);
+
+    /* Missed KEYUP (e.g. UAC prompt) self-heals after >1500 ms gap */
+    e = MakeKey(VK_HANGUL, TRUE, FALSE, FALSE, FALSE, FALSE, 2000);
+    r = AhHook_ProcessKey(&st, &e, TRUE, TRUE, FALSE);
+    TF_ASSERT_EQ(r.action, AH_ACT_RALT_SWITCH);
+    e = MakeKey(VK_HANGUL, TRUE, FALSE, FALSE, FALSE, FALSE, 4000);
+    r = AhHook_ProcessKey(&st, &e, TRUE, TRUE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_SWALLOW);
+    TF_ASSERT_EQ(r.action, AH_ACT_RALT_SWITCH);
+}
+
+static void test_ralt_1key_allows_shift_overlap_preserves_ctrl_altgr(void) {
+    AhHookState st; AhHook_Reset(&st);
+    AhKeyEvent e; AhHookResult r;
+
+    /* Shift held (typing Korean double consonant) + Right Alt -> MUST trigger switch */
+    e = MakeKey(VK_LSHIFT, TRUE, FALSE, TRUE, FALSE, FALSE, FALSE);
+    AhHook_ProcessKey(&st, &e, TRUE, TRUE, FALSE);
+    e = MakeKey(VK_HANGUL, TRUE, FALSE, TRUE, FALSE, FALSE, TRUE);
+    r = AhHook_ProcessKey(&st, &e, TRUE, TRUE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_SWALLOW);
+    TF_ASSERT_EQ(r.action, AH_ACT_RALT_SWITCH);
+    e = MakeKey(VK_HANGUL, FALSE, FALSE, TRUE, FALSE, FALSE, FALSE);
+    AhHook_ProcessKey(&st, &e, TRUE, TRUE, FALSE);
+    e = MakeKey(VK_LSHIFT, FALSE, FALSE, FALSE, FALSE, FALSE, FALSE);
+    AhHook_ProcessKey(&st, &e, TRUE, TRUE, FALSE);
+
+    /* Ctrl + Right Alt (AltGr) -> MUST NOT be swallowed */
+    e = MakeKey(VK_RMENU, TRUE, FALSE, FALSE, FALSE, TRUE, TRUE);
+    r = AhHook_ProcessKey(&st, &e, TRUE, TRUE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_PASS);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+}
+
+static void test_stuck_modifier_self_healing(void) {
+    AhHookState st; AhHook_Reset(&st);
+    AhKeyEvent e; AhHookResult r;
+
+    /* Simulate LAlt DOWN + Tab DOWN (Alt+Tab into elevated window), missed LAlt UP! */
+    e = MakeKey(VK_LMENU, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE);
+    AhHook_ProcessKey(&st, &e, TRUE, TRUE, FALSE);
+    e = MakeKey(VK_TAB, TRUE, TRUE, FALSE, FALSE, FALSE, FALSE);
+    AhHook_ProcessKey(&st, &e, TRUE, TRUE, FALSE);
+    TF_ASSERT(st.laltDown && st.comboPolluted);
+
+    /* Later, OS reports LAlt is physically UP -> Right Alt MUST self-heal and work! */
+    e = MakeKey(VK_HANGUL, TRUE, FALSE, FALSE, FALSE, FALSE, TRUE);
+    r = AhHook_ProcessKey(&st, &e, TRUE, TRUE, FALSE);
+    TF_ASSERT(!st.laltDown);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_SWALLOW);
+    TF_ASSERT_EQ(r.action, AH_ACT_RALT_SWITCH);
+}
+
+/* --- IME Decision Engine Unit Tests --- */
+
+static void test_ime_korean_english_triggers_imm_then_confirms(void) {
+    AhMonitorState ms; AhMonitor_Reset(&ms);
+    AhImeObservation obs = {0};
+
+    obs.lang = AH_LANG_KOREAN; obs.gotConv = TRUE; obs.conv = 0x0; obs.gotOpen = TRUE; obs.openStatus = 0; obs.elapsedMs = 4;
+    TF_ASSERT_EQ(AhMonitor_Step(&ms, &obs), AH_IME_SET_IMM);
+
+    /* Next tick: conv is 0x1 AND openStatus is 1 -> CONFIRMED */
+    obs.conv = 0x1; obs.openStatus = 1; obs.elapsedMs = 8;
+    TF_ASSERT_EQ(AhMonitor_Step(&ms, &obs), AH_IME_CONFIRMED);
+    TF_ASSERT(ms.hangulConfirmed);
+
+    /* User starts typing -> DONE immediately */
+    obs.userTyped = TRUE; obs.elapsedMs = 20;
+    TF_ASSERT_EQ(AhMonitor_Step(&ms, &obs), AH_IME_DONE);
+}
+
+static void test_ime_korean_conv_1_with_open_0_forces_open_and_escalates(void) {
+    AhMonitorState ms; AhMonitor_Reset(&ms);
+    AhImeObservation obs = {0};
+
+    /* Windows 11 Korean IME English mode: conv=0x1, openStatus=0 -> MUST NOT falsely confirm! */
+    obs.lang = AH_LANG_KOREAN; obs.gotConv = TRUE; obs.conv = 0x1; obs.gotOpen = TRUE; obs.openStatus = 0; obs.elapsedMs = 4;
+    TF_ASSERT_EQ(AhMonitor_Step(&ms, &obs), AH_IME_SET_IMM);
+
+    /* If app keeps openStatus=0 after 50ms -> MUST escalate to VK_HANGUL */
+    obs.elapsedMs = 50; obs.modifiersDown = FALSE;
+    TF_ASSERT_EQ(AhMonitor_Step(&ms, &obs), AH_IME_SEND_VK_HANGUL);
+
+    /* Once openStatus becomes 1 -> CONFIRMED */
+    obs.openStatus = 1; obs.elapsedMs = 60;
+    TF_ASSERT_EQ(AhMonitor_Step(&ms, &obs), AH_IME_CONFIRMED);
+}
+
+static void test_ime_excel_0xfbb_preserved_as_valid_hangul(void) {
+    AhMonitorState ms; AhMonitor_Reset(&ms);
+    AhImeObservation obs = {0};
+
+    obs.lang = AH_LANG_KOREAN; obs.gotConv = TRUE; obs.conv = 0x0FBB; obs.gotOpen = TRUE; obs.openStatus = 1; obs.elapsedMs = 10;
+    TF_ASSERT_EQ(AhMonitor_Step(&ms, &obs), AH_IME_CONFIRMED);
+    TF_ASSERT_EQ(ms.imcAttempts, 0); /* NEVER clobbers Excel custom mask */
+}
+
+static void test_ime_stale_vie_0x9_triggers_clean_imm(void) {
+    AhMonitorState ms; AhMonitor_Reset(&ms);
+    AhImeObservation obs = {0};
+
+    obs.lang = AH_LANG_KOREAN; obs.gotConv = TRUE; obs.conv = 0x9; obs.elapsedMs = 6;
+    TF_ASSERT_EQ(AhMonitor_Step(&ms, &obs), AH_IME_SET_IMM);
+}
+
+static void test_ime_reverted_imm_escalates_to_vk_hangul(void) {
+    AhMonitorState ms; AhMonitor_Reset(&ms);
+    AhImeObservation obs = {0};
+
+    /* Attempt 1 at t=4ms */
+    obs.lang = AH_LANG_KOREAN; obs.gotConv = TRUE; obs.conv = 0x0; obs.elapsedMs = 4; obs.modifiersDown = TRUE;
+    TF_ASSERT_EQ(AhMonitor_Step(&ms, &obs), AH_IME_SET_IMM);
+
+    /* Still 0 at t=20ms -> retry IMM once */
+    obs.elapsedMs = 20;
+    TF_ASSERT_EQ(AhMonitor_Step(&ms, &obs), AH_IME_SET_IMM);
+
+    /* Still 0 at t=50ms while modifiers STILL down -> wait (never inject Alt+Hangul) */
+    obs.elapsedMs = 50; obs.modifiersDown = TRUE;
+    TF_ASSERT_EQ(AhMonitor_Step(&ms, &obs), AH_IME_WAIT);
+
+    /* Modifiers released at t=55ms -> escalate ONCE to VK_HANGUL */
+    obs.elapsedMs = 55; obs.modifiersDown = FALSE;
+    TF_ASSERT_EQ(AhMonitor_Step(&ms, &obs), AH_IME_SEND_VK_HANGUL);
+
+    /* Never double-sends VK_HANGUL */
+    obs.elapsedMs = 65;
+    TF_ASSERT_EQ(AhMonitor_Step(&ms, &obs), AH_IME_WAIT);
+}
+
+static void test_ime_switches_away_to_vietnamese_stops(void) {
+    AhMonitorState ms; AhMonitor_Reset(&ms);
+    AhImeObservation obs = {0};
+
+    obs.lang = AH_LANG_KOREAN; obs.gotConv = TRUE; obs.conv = 0x1; obs.elapsedMs = 2;
+    TF_ASSERT_EQ(AhMonitor_Step(&ms, &obs), AH_IME_CONFIRMED);
+
+    obs.lang = 0x042A; obs.elapsedMs = 20; obs.requireSawChange = FALSE;
+    TF_ASSERT_EQ(AhMonitor_Step(&ms, &obs), AH_IME_DONE);
+}
+
+/* --- Layout Cycling, CLI, and Path Helpers Unit Tests --- */
+
+static void test_layout_cycling_2_and_3_languages(void) {
+    HKL two[2] = { (HKL)(ULONG_PTR)0x04120412, (HKL)(ULONG_PTR)0x0409042A };
+    AhLayoutChoice c = AhLayout_SelectNext(two, 2, two[0], 0x0412);
+    TF_ASSERT(c.found);
+    TF_ASSERT_EQ(c.nextLang, 0x042A);
+
+    c = AhLayout_SelectNext(two, 2, two[1], 0x042A);
+    TF_ASSERT(c.found);
+    TF_ASSERT_EQ(c.nextLang, 0x0412);
+
+    HKL three[3] = { (HKL)(ULONG_PTR)0x04120412, (HKL)(ULONG_PTR)0x0409042A, (HKL)(ULONG_PTR)0x04110411 };
+    c = AhLayout_SelectNext(three, 3, NULL, 0x042A);
+    TF_ASSERT(c.found);
+    TF_ASSERT_EQ(c.nextLang, 0x0411);
+    c = AhLayout_SelectNext(three, 3, three[2], 0x0411);
+    TF_ASSERT_EQ(c.nextLang, 0x0412);
+}
+
+static void test_cli_parser_all_flags(void) {
+    const wchar_t *a0[] = { L"AutoHangul.exe" };
+    const wchar_t *a1[] = { L"AutoHangul.exe", L"--stop" };
+    const wchar_t *a2[] = { L"AutoHangul.exe", L"--STATUS" };
+    const wchar_t *a3[] = { L"AutoHangul.exe", L"--install-startup" };
+    const wchar_t *a4[] = { L"AutoHangul.exe", L"--remove-startup" };
+    const wchar_t *a5[] = { L"AutoHangul.exe", L"--enable-ralt-switch" };
+    const wchar_t *a6[] = { L"AutoHangul.exe", L"--disable-ralt-switch" };
+    const wchar_t *a7[] = { L"AutoHangul.exe", L"--bogus" };
+
+    TF_ASSERT_EQ(AhCli_ParseArgs(1, a0), AH_CLI_RUN);
+    TF_ASSERT_EQ(AhCli_ParseArgs(2, a1), AH_CLI_STOP);
+    TF_ASSERT_EQ(AhCli_ParseArgs(2, a2), AH_CLI_STATUS);
+    TF_ASSERT_EQ(AhCli_ParseArgs(2, a3), AH_CLI_INSTALL_STARTUP);
+    TF_ASSERT_EQ(AhCli_ParseArgs(2, a4), AH_CLI_REMOVE_STARTUP);
+    TF_ASSERT_EQ(AhCli_ParseArgs(2, a5), AH_CLI_ENABLE_RALT);
+    TF_ASSERT_EQ(AhCli_ParseArgs(2, a6), AH_CLI_DISABLE_RALT);
+    TF_ASSERT_EQ(AhCli_ParseArgs(2, a7), AH_CLI_UNKNOWN);
+}
+
+static void test_path_helpers(void) {
+    wchar_t out[MAX_PATH];
+    TF_ASSERT(AhPath_BuildSiblingFile(L"D:\\Tools\\AutoHangul.exe", L"AutoHangul.ini", out, MAX_PATH));
+    TF_ASSERT_WSTR_EQ(out, L"D:\\Tools\\AutoHangul.ini");
+
+    TF_ASSERT(AhPath_GetParentDir(L"D:\\Tools\\AutoHangul.exe", out, MAX_PATH));
+    TF_ASSERT_WSTR_EQ(out, L"D:\\Tools");
+
+    TF_ASSERT(AhPath_GetParentDir(L"C:\\AutoHangul.exe", out, MAX_PATH));
+    TF_ASSERT_WSTR_EQ(out, L"C:\\");
+}
+
+int main(void) {
+    printf("\n=== LAYER 1: UNIT TESTS ===\n");
+    TF_RUN(test_lalt_shift_alt_first);
+    TF_RUN(test_lalt_shift_shift_first_and_alt_released_first);
+    TF_RUN(test_lalt_rshift_also_triggers);
+    TF_RUN(test_win_space_triggers);
+    TF_RUN(test_polluted_shortcut_alt_shift_f_ignored);
+    TF_RUN(test_injected_keys_always_ignored);
+    TF_RUN(test_disabled_mode_passes_everything);
+    TF_RUN(test_ralt_default_off_never_swallows);
+    TF_RUN(test_ralt_1key_swallows_repeat_and_vk_flip);
+    TF_RUN(test_ralt_1key_allows_shift_overlap_preserves_ctrl_altgr);
+    TF_RUN(test_stuck_modifier_self_healing);
+    TF_RUN(test_ime_korean_english_triggers_imm_then_confirms);
+    TF_RUN(test_ime_korean_conv_1_with_open_0_forces_open_and_escalates);
+    TF_RUN(test_ime_excel_0xfbb_preserved_as_valid_hangul);
+    TF_RUN(test_ime_stale_vie_0x9_triggers_clean_imm);
+    TF_RUN(test_ime_reverted_imm_escalates_to_vk_hangul);
+    TF_RUN(test_ime_switches_away_to_vietnamese_stops);
+    TF_RUN(test_layout_cycling_2_and_3_languages);
+    TF_RUN(test_cli_parser_all_flags);
+    TF_RUN(test_path_helpers);
+    return TfSummary("UNIT TESTS");
+}

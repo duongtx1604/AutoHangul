@@ -2,6 +2,24 @@
 
 All notable changes to **AutoHangul** will be documented in this file.
 
+## [1.4.0] - 2026-01-01
+
+### Fixed
+- **Windows 11 Korean IME English-mode (`conv=0x1, open=0`) bug:** Fixed the root cause where switching back to Korean via `Left Alt + Shift` or `Right Alt` stayed stuck in English (`A`) mode when Windows 11 reported `IMC_GETCONVERSIONMODE == 0x1` while `IMC_GETOPENSTATUS == 0`. AutoHangul now queries both `IMC_GETCONVERSIONMODE` and `IMC_GETOPENSTATUS`, opens IME first (`IMC_SETOPENSTATUS(1)` -> `IMC_SETCONVERSIONMODE(1)`), and escalates to hardware `VK_HANGUL` if a TSF app reverts it.
+- **Held `Right Alt` auto-repeat double-toggle fix:** Replaced broken `GetAsyncKeyState` check on swallowed `Right Alt` keys with event-timestamp (`kb->time`) repeat tracking (self-healing only after > 1500 ms missed `KEYUP`), preventing double-toggles when holding `Right Alt`.
+- **Stuck modifier self-healing:** Hook state machine (`src/core.c`) validates tracked modifier states (`LAlt`, `Shift`, `Win`) against live `GetAsyncKeyState`, automatically recovering from missed `KEYUP` events (e.g., after `Alt+Tab` into an elevated/UAC window).
+- **Excel / Office compatibility (`0x0FBB`):** Preserves Excel's custom Hangul conversion mask (`0x0FBB`) without clobbering high bits, while still cleaning stale Vietnamese Telex (`0x0009`) masks.
+
+### Added
+- Modular, platform-decoupled core engine (`src/core.h`, `src/core.c`) enabling deterministic testing.
+- Complete **6-layer automated test suite** (`scripts/test_all.bat`, wired into GitHub Actions CI):
+  1. **Unit Tests** (`tests/test_unit.c`) — 20 tests
+  2. **Error Handling & Contract Tests** (`tests/test_contract_error.c`) — 6 tests
+  3. **Integration Tests** (`tests/test_integration.c`) — 2-thread pipeline, CLI, Startup `.lnk`, Zero-Registry audit
+  4. **Performance & Load Tests** (`tests/test_perf_load.c`) — 1M hook events (~5 ns/event), 100k switch cycles, 0 KB / 0 handle leak
+  5. **Smoke & Regression Tests** (`tests/test_smoke_regression.c`) — 8 regression locks + live EXE lifecycle & RAM budget
+  6. **End-to-End (E2E) System Tests** (`tests/e2e_win32_tsf.c` 24 cases, `tests/e2e_right_alt_switch.c` 20 cases, `tests/e2e_chromium.c` 8 cases)
+
 ## [1.3.0] - 2026-01-01
 
 ### Changed

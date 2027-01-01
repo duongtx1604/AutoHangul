@@ -32,12 +32,13 @@ if errorlevel 1 exit /b 1
 
 echo [2/2] Compiling AutoHangul.exe (x64 /O2 /GL /LTCG)...
 cl /nologo /utf-8 /W4 /WX /O2 /GL /MT /DUNICODE /D_UNICODE ^
-    /Fo"%BUILD_DIR%\main.obj" ^
-    "%ROOT%\src\main.c" "%BUILD_DIR%\app.res" ^
+    /I"%ROOT%\src" ^
+    /Fo"%BUILD_DIR%\\" ^
+    "%ROOT%\src\core.c" "%ROOT%\src\main.c" "%BUILD_DIR%\app.res" ^
     /Fe:"%BUILD_DIR%\AutoHangul.exe" ^
     /link /LTCG /SUBSYSTEM:WINDOWS /OPT:REF /OPT:ICF ^
     user32.lib ole32.lib uuid.lib imm32.lib shell32.lib advapi32.lib winmm.lib wtsapi32.lib
 if errorlevel 1 exit /b 1
 
-del /q "%BUILD_DIR%\main.obj" "%BUILD_DIR%\app.res" 2>nul
+del /q "%BUILD_DIR%\core.obj" "%BUILD_DIR%\main.obj" "%BUILD_DIR%\app.res" 2>nul
 echo [OK] Built: %BUILD_DIR%\AutoHangul.exe

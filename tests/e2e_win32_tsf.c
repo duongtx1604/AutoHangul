@@ -272,11 +272,35 @@ static void RunSuiteOnControl(const char *suiteName, HWND hEdit) {
     PumpMs(100);
     TypeKeys(hEdit, "gks", buf, 64);
     Assert("10. Polluted shortcut (Alt+Shift+F) in KOR(A) stays in A", !IsHangul(buf) && buf[0] == L'g', buf);
+
+    /* Case 11: Win11 Korean IME English mode (conv=1, open=0) -> VIE -> LeftAlt+Shift -> KOR forces Hangul */
+    EnsureMode(hEdit, 0x0412, 1);
+    {
+        HIMC himc = ImmGetContext(hEdit);
+        if (himc) {
+            ImmSetConversionStatus(himc, IME_CMODE_NATIVE, 0);
+            ImmSetOpenStatus(himc, FALSE);
+            ImmReleaseContext(hEdit, himc);
+        }
+    }
+    PumpMs(40);
+    PressLeftAltShift(0); PumpMs(120); /* -> VIE */
+    PressLeftAltShift(0); PumpMs(80);  /* -> KOR (MUST force open=1 Hangul!) */
+    TypeKeys(hEdit, "gks", buf, 64);
+    Assert("11. KOR(conv=1,open=0 English) -> VIE -> LeftAlt+Shift -> KOR forces Hangul", IsHangul(buf), buf);
 }
 
 static LRESULT CALLBACK TestHostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == WM_SYSCOMMAND && (wParam & 0xFFF0) == SC_KEYMENU) return 0;
     return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+static void ClickWindowCenter(HWND h) {
+    RECT r;
+    GetWindowRect(h, &r);
+    SetCursorPos((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
 }
 
 int main(void) {
@@ -297,6 +321,7 @@ int main(void) {
                               WS_CHILD | WS_VISIBLE | ES_LEFT | ES_AUTOHSCROLL,
                               10, 10, 380, 40, h1, NULL, hInst, NULL);
     SetForegroundWindow(h1);
+    ClickWindowCenter(e1);
     SetFocus(e1);
     PumpMs(200);
     RunSuiteOnControl("Win32 EDIT (IMM32)", e1);
@@ -312,6 +337,7 @@ int main(void) {
         SetForegroundWindow(h2);
         DestroyWindow(h1);
         PumpMs(50);
+        ClickWindowCenter(e2);
         SetForegroundWindow(h2);
         SetFocus(e2);
         PumpMs(150);

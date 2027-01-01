@@ -47,9 +47,9 @@ static void PressRightAltHeldRepeat(void) {
 
 static void PressLeftAltShift(void) {
     INPUT in;
-    ZeroMemory(&in, sizeof(in)); in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LMENU;  in.ki.wScan = 0x38; SendInput(1, &in, sizeof(in)); PumpMs(20);
-    ZeroMemory(&in, sizeof(in)); in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LSHIFT; in.ki.wScan = 0x2A; SendInput(1, &in, sizeof(in)); PumpMs(20);
-    ZeroMemory(&in, sizeof(in)); in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LSHIFT; in.ki.wScan = 0x2A; in.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &in, sizeof(in)); PumpMs(20);
+    ZeroMemory(&in, sizeof(in)); in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LMENU;  in.ki.wScan = 0x38; SendInput(1, &in, sizeof(in)); PumpMs(25);
+    ZeroMemory(&in, sizeof(in)); in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LSHIFT; in.ki.wScan = 0x2A; SendInput(1, &in, sizeof(in)); PumpMs(25);
+    ZeroMemory(&in, sizeof(in)); in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LSHIFT; in.ki.wScan = 0x2A; in.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &in, sizeof(in)); PumpMs(25);
     ZeroMemory(&in, sizeof(in)); in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LMENU;  in.ki.wScan = 0x38; in.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &in, sizeof(in));
 }
 
@@ -165,6 +165,22 @@ static void RunRightAltSuite(const char *name, HWND hEdit) {
     PressRightAltHangul(); PumpMs(60); /* -> KOR */
     TypeKeys(hEdit, "gks", buf, 64);
     Assert("R7b. Right Alt switches back VIE -> KOR(Hangul)", IsHangul(buf), buf);
+
+    /* R8: Exact Win11 bug! Force KOR into conv=1, open=0 (English A), switch VIE -> KOR via RightAlt */
+    EnsureLang(hEdit, 0); /* KOR */
+    {
+        HIMC himc = ImmGetContext(hEdit);
+        if (himc) {
+            ImmSetConversionStatus(himc, IME_CMODE_NATIVE, 0);
+            ImmSetOpenStatus(himc, FALSE);
+            ImmReleaseContext(hEdit, himc);
+        }
+    }
+    PumpMs(40);
+    PressRightAltHangul(); PumpMs(80); /* -> VIE */
+    PressRightAltHangul(); PumpMs(80); /* -> KOR (MUST force open=1 Hangul!) */
+    TypeKeys(hEdit, "gks", buf, 64);
+    Assert("R8. KOR(conv=1,open=0 English) -> VIE -> RightAlt -> KOR forces Hangul", IsHangul(buf), buf);
 }
 
 static LRESULT CALLBACK HostProc(HWND h, UINT m, WPARAM w, LPARAM l) {

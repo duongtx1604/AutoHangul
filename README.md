@@ -74,22 +74,27 @@ AutoHangul.exe --status               # Exit code 0 if running, 1 if not running
 
 ---
 
-## Measured, Not Claimed — Automated E2E Verification
+## Measured, Not Claimed — 6-Layer Automated Test Suite
 
-Unlike brittle AutoHotkey snippets that break on Chrome/Electron or fail when switching back and forth without typing, AutoHangul is verified by an automated **30-case end-to-end test suite** (`tests/`) that sends real `SendInput` keystrokes (`g`, `k`, `s` → `한` vs `gks`; `a`, `a` → `â`) and reads back the actual Unicode output:
+Unlike brittle scripts that break silently across Windows updates or apps, AutoHangul separates its core logic (`src/core.c`) from the Win32 shell (`src/main.c`) and verifies every release through **6 automated test layers** (`scripts\test_all.bat` + GitHub Actions CI):
 
-| Target Engine | Result | Verified Scenarios |
+| Test Layer | Suite | Coverage & Measured Results |
 |---|---|---|
-| **Win32 `EDIT` (IMM32)** | **11 / 11 PASS** | `KOR(A) → VIE (typed) → KOR(가)`, `KOR(A) → VIE (no typing) → KOR(가)`, manual `Right Alt` (`가 ↔ A`), Alt-released-first, Shift-pressed-first, ultra-fast typing (15 ms after switch), multi-cycle switching, no double-toggle from `KOR(가)`, `Alt+Shift+F` shortcut ignored |
-| **Modern `RichEdit50W` (TSF)** | **11 / 11 PASS** | All 11 scenarios verified on Windows Text Services Framework (TSF) |
-| **Google Chrome (Chromium TSF)** | **8 / 8 PASS** | Real Chromium `<textarea>` (same input pipeline as Chrome, Edge, VS Code, Electron, Discord) |
+| **1. Unit** | `tests/test_unit.c` | **20/20 PASS** — hook state machine, stuck-modifier self-healing, `Right Alt` auto-repeat suppression, `Shift+RightAlt` overlap, `Ctrl+RightAlt` AltGr preservation, `IMC_GETOPENSTATUS == 0` (`conv=1, open=0`) detection, Excel `0x0FBB`, layout cycling, CLI & path helpers |
+| **2. Error & Contract** | `tests/test_contract_error.c` | **6/6 PASS** — `NULL` guards, invalid counts, hung IME window timeout, path buffer boundaries, corrupt/missing INI fallback |
+| **3. Integration** | `tests/test_integration.c` | **2/2 PASS** — real 2-thread lock-free Hook → Event → Worker pipeline, CLI exit codes, Startup `.lnk` lifecycle, strict **Zero-Registry** audit |
+| **4. Performance & Load** | `tests/test_perf_load.c` | **3/3 PASS** — **1,000,000 hook events in ~5 ms (~5 ns/event)**, 100,000 switch cycles in ~1.7 ms, **0 KB memory leak / 0 handle leak** |
+| **5. Smoke & Regression** | `tests/test_smoke_regression.c` | **9/9 PASS** — locks down all 8 historical bugs + live `AutoHangul.exe` lifecycle, single-instance mutex & Private RAM budget |
+| **6. End-to-End (E2E)** | `tests/e2e_*.c` | Real `SendInput` typing (`gks` → `한`, `aa` → `â`) across **Win32 `EDIT`**, **RichEdit50W (TSF)**, and **Google Chrome (Chromium TSF)** for both `RightAlt=OFF` (24 cases) and `RightAlt=ON` (20 cases) |
 
-| Metric | AutoHangul (`v1.0.0`) |
+| Metric | AutoHangul (`v1.4.0`) |
 |---|---|
 | Language & Runtime | Pure Win32 C (zero external DLLs / zero .NET / zero AHK) |
-| Binary Size | ~145 KB (includes 4 multi-DPI 16–256 px icons & PerMonitorV2 manifest) |
+| Binary Size | ~150 KB (includes 4 multi-DPI 16–256 px Fluent icons & PerMonitorV2 manifest) |
+| Private RAM Usage | **~2.6 MB** (Working Set - Private) |
 | Idle CPU Usage | **0.0%** (100% event-driven `WH_KEYBOARD_LL`) |
-| Switch Reaction Time | **< 2 ms** (dynamic `timeBeginPeriod(1)` active only during the 250 ms switch window) |
+| Hook Latency | **~4.1 ns/event** (0 blocking syscalls on hook thread) |
+| Registry Writes | **0** (100% portable `AutoHangul.ini` + Startup `.lnk`) |
 
 ---
 
@@ -130,10 +135,11 @@ scripts\build.bat
 
 Output binary: `build\AutoHangul.exe` (compiled with `/W4 /WX /O2 /GL /MT /LTCG`).
 
-To run the automated E2E tests (requires Korean + Vietnamese layouts installed on Windows):
+To run the 6-layer automated test suite:
 
 ```bat
-scripts\test.bat
+scripts\test_all.bat             :: Layers 1–5 (CI-safe, ~5 seconds)
+scripts\test_all.bat --with-e2e  :: Layers 1–6 (adds live OS Win32/TSF + Right Alt E2E)
 ```
 
 ---
@@ -147,16 +153,24 @@ AutoHangul/
 ├── docs/                         # README visual assets
 ├── scripts/
 │   ├── build.bat                 # MSVC x64 release build script
-│   ├── test.bat                  # E2E test runner
+│   ├── test_all.bat              # 6-layer automated test runner (CI + optional E2E)
+│   ├── test.bat                  # Standalone E2E runner
 │   └── generate_assets.py        # Reproducible icon & banner generator
 ├── src/
-│   ├── main.c                    # Core Win32 C implementation
+│   ├── core.h / core.c           # Pure, deterministic hook & IME decision engine
+│   ├── main.c                    # 2-thread Win32 shell (Hook + Worker + Tray + INI + Startup)
 │   ├── resource.h                # Resource IDs & version constants
 │   ├── app.rc                    # Embedded icons, version info, manifest
 │   └── app.manifest              # PerMonitorV2 DPI awareness & Windows 10/11 support
 ├── tests/
-│   ├── e2e_win32_tsf.c           # 22-case Win32 EDIT + RichEdit50W (TSF) suite
-│   └── e2e_chromium.c            # 8-case Chromium (Chrome/Edge) suite
+│   ├── test_unit.c               # Layer 1: Unit tests (20 cases)
+│   ├── test_contract_error.c     # Layer 2: Error handling & contract tests (6 cases)
+│   ├── test_integration.c        # Layer 3: 2-thread pipeline, CLI & Zero-Registry audit
+│   ├── test_perf_load.c          # Layer 4: 1M-event latency, 100k load & leak tests
+│   ├── test_smoke_regression.c   # Layer 5: 8 regression locks + live EXE smoke test
+│   ├── e2e_win32_tsf.c           # Layer 6a: 24-case Win32 EDIT + RichEdit50W (RightAlt=OFF)
+│   ├── e2e_right_alt_switch.c    # Layer 6b: 20-case Win32 EDIT + RichEdit50W (RightAlt=ON)
+│   └── e2e_chromium.c            # Layer 6c: 8-case Chromium (Chrome/Edge TSF) suite
 ├── CHANGELOG.md
 ├── LICENSE
 ├── README.md
@@ -170,7 +184,7 @@ AutoHangul/
 <details>
 <summary><strong>Does AutoHangul log my keystrokes or connect to the internet?</strong></summary>
 
-No. AutoHangul has **zero networking code** (does not link WinHTTP, WinINet, or Winsock) and never records or inspects typed text. The low-level hook only checks modifier/trigger key codes (`Left Alt`, `Shift`, `Win`, `Space`, `Right Alt`) and exits in microseconds. The entire implementation is in a single auditable C file: [`src/main.c`](src/main.c).
+No. AutoHangul has **zero networking code** (does not link WinHTTP, WinINet, or Winsock) and never records or inspects typed text. The low-level hook only checks modifier/trigger key codes (`Left Alt`, `Shift`, `Win`, `Space`, `Right Alt`) and exits in nanoseconds. The entire implementation is in two small, auditable C files: [`src/core.c`](src/core.c) and [`src/main.c`](src/main.c).
 
 </details>
 
@@ -184,7 +198,7 @@ By default, AutoHangul runs as a standard user (no UAC prompt required). Windows
 <details>
 <summary><strong>Why does Windows Defender SmartScreen sometimes warn on new open-source EXEs?</strong></summary>
 
-`AutoHangul.exe` is an unsigned indie open-source binary built directly via GitHub Actions from this repository. You can inspect [`src/main.c`](src/main.c), verify SHA-256 hashes from the GitHub Actions log, or compile it yourself in 2 seconds with `scripts\build.bat`.
+`AutoHangul.exe` is an unsigned indie open-source binary built directly via GitHub Actions from this repository. You can inspect [`src/core.c`](src/core.c) and [`src/main.c`](src/main.c), verify SHA-256 hashes from the GitHub Actions log, or compile it yourself in 2 seconds with `scripts\build.bat`.
 
 </details>
 

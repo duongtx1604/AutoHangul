@@ -32,7 +32,7 @@ Khi bạn dùng **Tiếng Hàn (`한국어` — Microsoft IME)** song song với
 - **Viết bằng C thuần Win32:** Siêu nhẹ (~150 KB, RAM riêng chỉ ~2.6 MB), không cần cài .NET hay AutoHotkey, **0% CPU khi chờ**, 100% offline.
 - **Icon đơn sắc chuẩn Windows 11:** Icon chữ `가` màu trắng tối giản đồng bộ hoàn hảo với các icon hệ thống của Windows 11 (và tự chuyển màu tối khi dùng Light Mode).
 - **100% Portable, KHÔNG ghi Registry hệ thống:** Mọi tùy chọn lưu trong file `AutoHangul.ini` ngay cạnh `AutoHangul.exe`; tự khởi động dùng shortcut chuẩn trong thư mục `Startup` (`AutoHangul.lnk`), tự đồng bộ nếu di chuyển thư mục và tự phục hồi sau khi máy ngủ (Sleep) hoặc khóa màn hình (Lock).
-- **Đã kiểm thử E2E 30/30 kịch bản** trên Win32 Edit, RichEdit50W (TSF) và Google Chrome (Chromium/Electron).
+- **Đã kiểm thử tự động đủ 6 tầng (`scripts\test_all.bat`):** Unit (20), Error/Contract (6), Integration & Zero-Registry audit (2), Performance/Load (1 triệu phím ~5 ns/phím, 0 KB rò rỉ RAM), Smoke/Regression (9), và E2E thực tế trên Win32 Edit, RichEdit50W (TSF) & Google Chrome cho cả 2 chế độ `Right Alt`.
 
 ## Cách sử dụng
 

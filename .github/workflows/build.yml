@@ -22,9 +22,9 @@ jobs:
         with:
           arch: x64
 
-      - name: Build AutoHangul.exe
+      - name: Build & run automated test suite (Unit, Contract, Integration, Perf, Smoke/Regression)
         shell: cmd
-        run: scripts\build.bat
+        run: scripts\test_all.bat
 
       - name: Package portable ZIP
         shell: pwsh
