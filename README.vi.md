@@ -1,0 +1,57 @@
+<div align="center">
+
+# AutoHangul
+
+**Luôn tự động bật chế độ gõ Hangul (`가`) ngay khi chuyển sang tiếng Hàn trên Windows 10/11.**
+C thuần Win32 · ~145 KB Portable · 0% CPU khi chờ · Phản hồi < 2 ms · Icon chuẩn Windows 11
+
+[![Latest release](https://img.shields.io/github/v/release/duongtx1604/AutoHangul?sort=semver&label=download)](https://github.com/duongtx1604/AutoHangul/releases/latest)
+![Windows 10/11](https://img.shields.io/badge/Windows-10%20%2F%2011-0078d4)
+![Pure Win32 C](https://img.shields.io/badge/built%20with-Pure%20Win32%20C-555555)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+[**⬇ Tải AutoHangul.exe**](https://github.com/duongtx1604/AutoHangul/releases/latest) · [English README](README.md)
+
+![AutoHangul](docs/hero.png)
+
+</div>
+
+---
+
+## Vấn đề thường gặp khi gõ nhiều bộ gõ chung với tiếng Hàn
+
+Khi bạn dùng **Tiếng Hàn (`한국어` — Microsoft IME)** song song với **Tiếng Việt (Telex/VNI)**, **Tiếng Nhật**, **Tiếng Trung**, hoặc **Tiếng Anh** trên Windows 10/11:
+- Bạn đang gõ tiếng Hàn, bấm `Right Alt` (`한/영`) để gõ tạm tiếng Anh (`A`).
+- Sau đó bấm `Left Alt + Shift` (hoặc `Win + Space`) sang tiếng Việt / ngôn ngữ khác.
+- Khi bấm `Left Alt + Shift` quay lại tiếng Hàn, **Windows vẫn giữ nguyên chế độ `A` (tiếng Anh)** thay vì `가` (Hangul), khiến bạn gõ nhầm và phải bấm thêm `Right Alt` mỗi lần.
+
+## AutoHangul giải quyết triệt để
+
+- **Tự động chuyển ngay sang `가` (< 2 ms):** Mỗi khi bạn bấm `Left Alt + Shift` hoặc `Win + Space` sang tiếng Hàn, AutoHangul ép ngay bộ gõ sang Hangul (`가`) nhanh tới mức không thể cảm nhận độ trễ.
+- **Giữ nguyên `Right Alt` (`한/영`):** Đang ở tiếng Hàn bạn vẫn bấm `Right Alt` đổi qua lại `가 ↔ A` hoàn toàn bình thường.
+- **Viết bằng C thuần Win32:** Siêu nhẹ (~145 KB), không cần cài .NET hay AutoHotkey, **0% CPU khi chờ**, 100% offline.
+- **Icon đơn sắc chuẩn Windows 11:** Icon chữ `가` màu trắng tối giản đồng bộ hoàn hảo với các icon hệ thống của Windows 11 (và tự chuyển màu tối khi dùng Light Mode).
+- **Tự khởi động cực kỳ ổn định:** Đồng bộ cả `HKCU\...\Run` lẫn cờ `StartupApproved` của Task Manager, tự cập nhật đường dẫn nếu bạn di chuyển file `.exe`, tự phục hồi sau khi máy ngủ (Sleep) hoặc khóa màn hình (Lock).
+- **Đã kiểm thử E2E 30/30 kịch bản** trên Win32 Edit, RichEdit50W (TSF) và Google Chrome (Chromium/Electron).
+
+## Cách sử dụng
+
+1. Tải **`AutoHangul.exe`** từ mục [**Releases**](https://github.com/duongtx1604/AutoHangul/releases/latest) và chạy trực tiếp (không cần cài đặt).
+2. Bấm chuột phải vào biểu tượng **`가`** màu trắng ở khay hệ thống (System Tray):
+   - **Active (Auto Hangul):** Bật / tạm dừng (hoặc nhấp đúp vào icon).
+   - **Start with Windows:** Tự khởi động cùng Windows.
+   - **Exit:** Thoát hoàn toàn.
+
+## Tự biên dịch từ mã nguồn
+
+Cần Visual Studio 2019/2022 (có C++ x64 Build Tools):
+
+```bat
+scripts\build.bat
+```
+
+File đầu ra nằm tại `build\AutoHangul.exe`.
+
+## Giấy phép
+
+MIT License — xem [LICENSE](LICENSE). Phát triển bởi **Duong Truong** ([@duongtx1604](https://github.com/duongtx1604)).

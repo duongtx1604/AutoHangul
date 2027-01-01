@@ -1,0 +1,38 @@
+#include <winresrc.h>
+#include "resource.h"
+
+IDI_APP_ACTIVE_WHITE ICON "..\\assets\\icon_active_white.ico"
+IDI_APP_PAUSED_WHITE ICON "..\\assets\\icon_paused_white.ico"
+IDI_APP_ACTIVE_DARK  ICON "..\\assets\\icon_active_dark.ico"
+IDI_APP_PAUSED_DARK  ICON "..\\assets\\icon_paused_dark.ico"
+
+1 RT_MANIFEST "app.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     VER_MAJOR, VER_MINOR, VER_PATCH, VER_BUILD
+PRODUCTVERSION  VER_MAJOR, VER_MINOR, VER_PATCH, VER_BUILD
+FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+FILEFLAGS       0x0L
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "Duong Truong (duongtx1604)"
+            VALUE "FileDescription",  "AutoHangul - Always Start Korean IME in Hangul Mode"
+            VALUE "FileVersion",      VER_STRING
+            VALUE "InternalName",     "AutoHangul"
+            VALUE "LegalCopyright",   "Copyright (c) 2026 Duong Truong. MIT License."
+            VALUE "OriginalFilename", "AutoHangul.exe"
+            VALUE "ProductName",      "AutoHangul"
+            VALUE "ProductVersion",   VER_STRING
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
