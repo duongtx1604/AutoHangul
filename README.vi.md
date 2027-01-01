@@ -31,7 +31,7 @@ Khi bạn dùng **Tiếng Hàn (`한국어` — Microsoft IME)** song song với
 - **Tùy chọn đổi ngôn ngữ 1 phím bằng `Right Alt` (`Right Alt switches language`):** Bạn có thể giữ mặc định (`Right Alt` đổi `가 ↔ A`), **hoặc bật tùy chọn này** trong menu khay hệ thống để bấm **`Right Alt`** chuyển thẳng giữa **Tiếng Hàn (`가`) ↔ Tiếng Việt / ngôn ngữ khác** giống hệt `Left Alt + Shift` chỉ bằng 1 phím duy nhất!
 - **Viết bằng C thuần Win32:** Siêu nhẹ (~150 KB, RAM riêng chỉ ~2.6 MB), không cần cài .NET hay AutoHotkey, **0% CPU khi chờ**, 100% offline.
 - **Icon đơn sắc chuẩn Windows 11:** Icon chữ `가` màu trắng tối giản đồng bộ hoàn hảo với các icon hệ thống của Windows 11 (và tự chuyển màu tối khi dùng Light Mode).
-- **Tự khởi động cực kỳ ổn định:** Đồng bộ cả `HKCU\...\Run` lẫn cờ `StartupApproved` của Task Manager, tự cập nhật đường dẫn nếu bạn di chuyển file `.exe`, tự phục hồi sau khi máy ngủ (Sleep) hoặc khóa màn hình (Lock).
+- **100% Portable, KHÔNG ghi Registry hệ thống:** Mọi tùy chọn lưu trong file `AutoHangul.ini` ngay cạnh `AutoHangul.exe`; tự khởi động dùng shortcut chuẩn trong thư mục `Startup` (`AutoHangul.lnk`), tự đồng bộ nếu di chuyển thư mục và tự phục hồi sau khi máy ngủ (Sleep) hoặc khóa màn hình (Lock).
 - **Đã kiểm thử E2E 30/30 kịch bản** trên Win32 Edit, RichEdit50W (TSF) và Google Chrome (Chromium/Electron).
 
 ## Cách sử dụng

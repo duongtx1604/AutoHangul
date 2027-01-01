@@ -2,6 +2,14 @@
 
 All notable changes to **AutoHangul** will be documented in this file.
 
+## [1.3.0] - 2026-01-01
+
+### Changed
+- **100% Zero-Registry Portable Architecture:** AutoHangul no longer writes any keys or values to the Windows Registry.
+  - User preferences (such as the optional `RightAltSwitchLang` toggle, off by default) are now stored in a plain, human-readable `AutoHangul.ini` file right beside `AutoHangul.exe`.
+  - **Start with Windows** now uses a standard Windows Startup folder shortcut (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\AutoHangul.lnk`) instead of modifying `HKCU\...\Run` or `StartupApproved`.
+  - Deleting the `AutoHangul` folder leaves zero residue in the Windows Registry.
+
 ## [1.2.0] - 2026-01-01
 
 ### Fixed (Critical)

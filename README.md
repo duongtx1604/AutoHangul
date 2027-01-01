@@ -44,7 +44,7 @@ Windows 10/11 provides **no built-in setting** to remove the English (`A`) sub-m
 - **Zero shortcut interference:** Chorded shortcuts like `Alt + Shift + F` (format code in VS Code) and `Ctrl + Right Alt` (`AltGr`) are preserved and never misfire.
 - **Works everywhere on Windows 10 & 11:** Tested across classic Win32 controls, modern TSF (`RichEdit50W`, Word, Notepad), Chromium & Electron apps (`Chrome`, `Edge`, `VS Code`, `Discord`, `Slack`, `Notion`), and UWP apps (`CoreWindow`).
 - **Native Windows 11 Fluent tray icon:** Crisp flat monochrome white `가` icon matching Windows 11's native taskbar icons (Wi-Fi, Volume, Battery), with automatic light-taskbar adaptation and a Fluent diagonal-slash icon when paused.
-- **Rock-solid Windows Startup:** Handles `HKCU\...\Run`, syncs Windows Task Manager's `StartupApproved` flag, auto-updates its path if you move the portable `.exe`, retries gracefully on slow logins, and recovers cleanly after sleep/wake or lock/unlock.
+- **100% Zero-Registry & Portable:** Stores optional settings in a plain `AutoHangul.ini` right beside `AutoHangul.exe`, and manages **Start with Windows** via a standard Startup folder shortcut (`%APPDATA%\...\Startup\AutoHangul.lnk`) — never writes to the Windows Registry, auto-updates if you move the folder, retries on early logon, and recovers cleanly after sleep/wake or lock/unlock.
 - **100% offline & private:** Zero network calls, zero keystroke logging, zero telemetry, zero external runtimes.
 
 ---
@@ -64,10 +64,10 @@ Windows 10/11 provides **no built-in setting** to remove the English (`A`) sub-m
 For scripting or automated setups:
 
 ```powershell
-AutoHangul.exe --install-startup      # Enable Windows login startup (Run + Task Manager approval)
-AutoHangul.exe --remove-startup       # Remove startup entries cleanly
-AutoHangul.exe --enable-ralt-switch   # Enable optional 1-key Right Alt language switching
-AutoHangul.exe --disable-ralt-switch  # Restore default Right Alt (가 ↔ A) behavior
+AutoHangul.exe --install-startup      # Create Windows Startup folder shortcut (AutoHangul.lnk)
+AutoHangul.exe --remove-startup       # Remove AutoHangul.lnk from Startup folder
+AutoHangul.exe --enable-ralt-switch   # Enable optional 1-key Right Alt language switching (in AutoHangul.ini)
+AutoHangul.exe --disable-ralt-switch  # Restore default Right Alt (가 ↔ A) behavior (in AutoHangul.ini)
 AutoHangul.exe --stop                 # Gracefully exit a running instance
 AutoHangul.exe --status               # Exit code 0 if running, 1 if not running
 ```

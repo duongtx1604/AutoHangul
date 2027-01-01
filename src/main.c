@@ -1,5 +1,9 @@
+#define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <objbase.h>
+#include <shlobj.h>
+#include <shobjidl.h>
 #include <imm.h>
 #include <shellapi.h>
 #include <mmsystem.h>
@@ -8,6 +12,8 @@
 #include "resource.h"
 
 #pragma comment(lib, "user32.lib")
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "uuid.lib")
 #pragma comment(lib, "imm32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "advapi32.lib")
@@ -55,14 +61,13 @@
 #define ID_MENU_STARTUP       2003
 #define ID_MENU_EXIT          2004
 
-static const wchar_t CLASS_NAME[]        = L"AutoHangulHiddenWnd";
-static const wchar_t MUTEX_NAME[]        = L"Local\\AutoHangulSingleInstance";
-static const wchar_t RUN_KEY_PATH[]      = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-static const wchar_t APPROVED_KEY_PATH[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
-static const wchar_t THEME_KEY_PATH[]    = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
-static const wchar_t CONFIG_KEY_PATH[]   = L"Software\\AutoHangul";
-static const wchar_t RUN_VAL_NAME[]      = L"AutoHangul";
-static const wchar_t CFG_RALT_VAL_NAME[] = L"RightAltSwitchLang";
+static const wchar_t CLASS_NAME[]           = L"AutoHangulHiddenWnd";
+static const wchar_t MUTEX_NAME[]           = L"Local\\AutoHangulSingleInstance";
+static const wchar_t THEME_KEY_PATH[]       = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+static const wchar_t STARTUP_APPR_KEY[]     = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder";
+static const wchar_t STARTUP_LNK_NAME[]     = L"AutoHangul.lnk";
+static const wchar_t INI_SECTION[]          = L"Settings";
+static const wchar_t INI_KEY_RALT_SWITCH[]  = L"RightAltSwitchLang";
 
 static HINSTANCE       g_hInst            = NULL;
 static HWND            g_hwnd             = NULL;
@@ -484,71 +489,74 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
 }
 
 /* ============================================================================
- * Persistent User Preferences (HKCU\Software\AutoHangul)
+ * 100% Portable INI Preferences (AutoHangul.ini beside EXE -- ZERO Registry!)
  * ============================================================================ */
 
-static BOOL LoadRightAltSwitchPref(void) {
-    HKEY hKey = NULL;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, CONFIG_KEY_PATH, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
-        return FALSE; /* Off by default */
-    }
-    DWORD val = 0, type = 0, size = sizeof(val);
-    LONG rc = RegQueryValueExW(hKey, CFG_RALT_VAL_NAME, NULL, &type, (LPBYTE)&val, &size);
-    RegCloseKey(hKey);
-    return (rc == ERROR_SUCCESS && type == REG_DWORD && val != 0);
-}
+static BOOL GetIniPath(wchar_t *outBuf, DWORD cap) {
+    wchar_t exePath[MAX_PATH];
+    DWORD len = GetModuleFileNameW(NULL, exePath, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) return FALSE;
 
-static BOOL SaveRightAltSwitchPref(BOOL enable) {
-    HKEY hKey = NULL;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, CONFIG_KEY_PATH, 0, NULL, 0, KEY_SET_VALUE, NULL, &hKey, NULL) != ERROR_SUCCESS) {
-        return FALSE;
+    wchar_t *lastSlash = NULL;
+    for (DWORD i = 0; i < len; i++) {
+        if (exePath[i] == L'\\' || exePath[i] == L'/') lastSlash = &exePath[i];
     }
-    DWORD val = enable ? 1 : 0;
-    LONG rc = RegSetValueExW(hKey, CFG_RALT_VAL_NAME, 0, REG_DWORD, (const BYTE *)&val, sizeof(val));
-    RegCloseKey(hKey);
-    return (rc == ERROR_SUCCESS);
-}
+    if (!lastSlash) return FALSE;
+    *(lastSlash + 1) = L'\0';
 
-/* ============================================================================
- * Windows Startup Management (Run + Task Manager StartupApproved + Path Sync)
- * ============================================================================ */
-
-static BOOL GetQuotedSelfPath(wchar_t *outBuf, DWORD cap) {
-    wchar_t raw[MAX_PATH];
-    DWORD len = GetModuleFileNameW(NULL, raw, MAX_PATH);
-    if (len == 0 || len >= MAX_PATH || len + 3 > cap) {
-        return FALSE;
-    }
-    outBuf[0] = L'"';
-    CopyMemory(outBuf + 1, raw, len * sizeof(wchar_t));
-    outBuf[len + 1] = L'"';
-    outBuf[len + 2] = L'\0';
+    static const wchar_t kIniName[] = L"AutoHangul.ini";
+    if ((DWORD)(lstrlenW(exePath) + lstrlenW(kIniName) + 1) > cap) return FALSE;
+    lstrcpynW(outBuf, exePath, (int)cap);
+    lstrcatW(outBuf, kIniName);
     return TRUE;
 }
 
-static void UnquotePath(const wchar_t *src, wchar_t *dst, DWORD cap) {
-    if (!src || !dst || cap == 0) return;
-    while (*src == L' ' || *src == L'\t') src++;
-    if (*src == L'"') {
-        src++;
-        DWORD i = 0;
-        while (*src && *src != L'"' && i + 1 < cap) {
-            dst[i++] = *src++;
-        }
-        dst[i] = L'\0';
-    } else {
-        lstrcpynW(dst, src, (int)cap);
+static BOOL LoadRightAltSwitchPref(void) {
+    wchar_t iniPath[MAX_PATH];
+    if (!GetIniPath(iniPath, ARRAYSIZE(iniPath))) {
+        return FALSE; /* Off by default */
     }
+    return (GetPrivateProfileIntW(INI_SECTION, INI_KEY_RALT_SWITCH, 0, iniPath) != 0);
+}
+
+static BOOL SaveRightAltSwitchPref(BOOL enable) {
+    wchar_t iniPath[MAX_PATH];
+    if (!GetIniPath(iniPath, ARRAYSIZE(iniPath))) {
+        return FALSE;
+    }
+    return WritePrivateProfileStringW(INI_SECTION, INI_KEY_RALT_SWITCH,
+                                      enable ? L"1" : L"0", iniPath);
+}
+
+/* ============================================================================
+ * Zero-Registry Windows Startup (Standard Startup Folder AutoHangul.lnk)
+ * ============================================================================ */
+
+static BOOL GetStartupShortcutPath(wchar_t *outBuf, DWORD cap) {
+    wchar_t dir[MAX_PATH];
+    if (FAILED(SHGetFolderPathW(NULL, CSIDL_STARTUP, NULL, SHGFP_TYPE_CURRENT, dir))) {
+        return FALSE;
+    }
+    DWORD dirLen = (DWORD)lstrlenW(dir);
+    BOOL needSlash = (dirLen > 0 && dir[dirLen - 1] != L'\\');
+    if (dirLen + (needSlash ? 1 : 0) + (DWORD)lstrlenW(STARTUP_LNK_NAME) + 1 > cap) {
+        return FALSE;
+    }
+    lstrcpynW(outBuf, dir, (int)cap);
+    if (needSlash) lstrcatW(outBuf, L"\\");
+    lstrcatW(outBuf, STARTUP_LNK_NAME);
+    return TRUE;
 }
 
 static BOOL IsStartupApprovedInTaskManager(void) {
+    /* Read-only check so UI accurately reflects if user disabled AutoHangul.lnk in Task Manager */
     HKEY hKey = NULL;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, APPROVED_KEY_PATH, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, STARTUP_APPR_KEY, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
         return TRUE;
     }
     BYTE data[32];
     DWORD type = 0, size = sizeof(data);
-    LONG rc = RegQueryValueExW(hKey, RUN_VAL_NAME, NULL, &type, data, &size);
+    LONG rc = RegQueryValueExW(hKey, STARTUP_LNK_NAME, NULL, &type, data, &size);
     RegCloseKey(hKey);
 
     if (rc != ERROR_SUCCESS || type != REG_BINARY || size < 1) {
@@ -557,81 +565,98 @@ static BOOL IsStartupApprovedInTaskManager(void) {
     return ((data[0] & 0x01) == 0);
 }
 
-static BOOL ReadStartupRunValue(wchar_t *outVal, DWORD cap) {
-    HKEY hKey = NULL;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY_PATH, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
-        return FALSE;
-    }
-    DWORD type = 0;
-    DWORD bytes = cap * sizeof(wchar_t);
-    LONG rc = RegQueryValueExW(hKey, RUN_VAL_NAME, NULL, &type, (LPBYTE)outVal, &bytes);
-    RegCloseKey(hKey);
-    if (rc != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ) || bytes < sizeof(wchar_t)) {
-        return FALSE;
-    }
-    outVal[cap - 1] = L'\0';
-    return TRUE;
-}
-
 static BOOL IsStartupEnabled(void) {
-    wchar_t val[MAX_PATH + 16];
-    if (!ReadStartupRunValue(val, ARRAYSIZE(val))) {
+    wchar_t lnkPath[MAX_PATH];
+    if (!GetStartupShortcutPath(lnkPath, ARRAYSIZE(lnkPath))) {
+        return FALSE;
+    }
+    if (GetFileAttributesW(lnkPath) == INVALID_FILE_ATTRIBUTES) {
         return FALSE;
     }
     return IsStartupApprovedInTaskManager();
 }
 
 static BOOL SetStartupEnabled(BOOL enable) {
-    HKEY hRun = NULL;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, RUN_KEY_PATH, 0, NULL, 0, KEY_SET_VALUE, NULL, &hRun, NULL) != ERROR_SUCCESS) {
+    wchar_t lnkPath[MAX_PATH];
+    if (!GetStartupShortcutPath(lnkPath, ARRAYSIZE(lnkPath))) {
         return FALSE;
     }
 
-    LONG rc;
-    if (enable) {
-        wchar_t quoted[MAX_PATH + 4];
-        if (!GetQuotedSelfPath(quoted, ARRAYSIZE(quoted))) {
-            RegCloseKey(hRun);
-            return FALSE;
-        }
-        DWORD bytes = (DWORD)((lstrlenW(quoted) + 1) * sizeof(wchar_t));
-        rc = RegSetValueExW(hRun, RUN_VAL_NAME, 0, REG_SZ, (const BYTE *)quoted, bytes);
-    } else {
-        rc = RegDeleteValueW(hRun, RUN_VAL_NAME);
-        if (rc == ERROR_FILE_NOT_FOUND) rc = ERROR_SUCCESS;
-    }
-    RegCloseKey(hRun);
-
-    HKEY hApp = NULL;
-    if (RegCreateKeyExW(HKEY_CURRENT_USER, APPROVED_KEY_PATH, 0, NULL, 0, KEY_SET_VALUE, NULL, &hApp, NULL) == ERROR_SUCCESS) {
-        if (enable) {
-            static const BYTE kApprovedEnabled[12] = { 0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-            RegSetValueExW(hApp, RUN_VAL_NAME, 0, REG_BINARY, kApprovedEnabled, sizeof(kApprovedEnabled));
-        } else {
-            RegDeleteValueW(hApp, RUN_VAL_NAME);
-        }
-        RegCloseKey(hApp);
+    if (!enable) {
+        if (DeleteFileW(lnkPath)) return TRUE;
+        return (GetLastError() == ERROR_FILE_NOT_FOUND);
     }
 
-    return (rc == ERROR_SUCCESS);
+    wchar_t selfPath[MAX_PATH];
+    wchar_t workDir[MAX_PATH];
+    DWORD len = GetModuleFileNameW(NULL, selfPath, MAX_PATH);
+    if (len == 0 || len >= MAX_PATH) return FALSE;
+
+    lstrcpynW(workDir, selfPath, ARRAYSIZE(workDir));
+    for (int i = (int)len - 1; i >= 0; i--) {
+        if (workDir[i] == L'\\' || workDir[i] == L'/') {
+            workDir[i] = L'\0';
+            break;
+        }
+    }
+
+    HRESULT hrInit = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    BOOL needUninit = SUCCEEDED(hrInit);
+    if (FAILED(hrInit) && hrInit != RPC_E_CHANGED_MODE) {
+        return FALSE;
+    }
+
+    BOOL ok = FALSE;
+    IShellLinkW *pLink = NULL;
+    if (SUCCEEDED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+                                   &IID_IShellLinkW, (void **)&pLink)) && pLink) {
+        IShellLinkW_SetPath(pLink, selfPath);
+        IShellLinkW_SetWorkingDirectory(pLink, workDir);
+        IShellLinkW_SetDescription(pLink, L"AutoHangul - Always start Korean IME in Hangul mode");
+
+        IPersistFile *pFile = NULL;
+        if (SUCCEEDED(IShellLinkW_QueryInterface(pLink, &IID_IPersistFile, (void **)&pFile)) && pFile) {
+            ok = SUCCEEDED(IPersistFile_Save(pFile, lnkPath, TRUE));
+            IPersistFile_Release(pFile);
+        }
+        IShellLinkW_Release(pLink);
+    }
+
+    if (needUninit) CoUninitialize();
+    return ok;
 }
 
 static void SyncStartupPathIfNeeded(void) {
-    wchar_t stored[MAX_PATH + 16];
-    if (!ReadStartupRunValue(stored, ARRAYSIZE(stored))) {
-        return;
-    }
-    if (!IsStartupApprovedInTaskManager()) {
-        return;
-    }
-    wchar_t storedPath[MAX_PATH];
+    wchar_t lnkPath[MAX_PATH];
+    if (!GetStartupShortcutPath(lnkPath, ARRAYSIZE(lnkPath))) return;
+    if (GetFileAttributesW(lnkPath) == INVALID_FILE_ATTRIBUTES) return;
+    if (!IsStartupApprovedInTaskManager()) return;
+
     wchar_t selfPath[MAX_PATH];
-    UnquotePath(stored, storedPath, ARRAYSIZE(storedPath));
-    if (GetModuleFileNameW(NULL, selfPath, ARRAYSIZE(selfPath)) == 0) {
-        return;
+    if (GetModuleFileNameW(NULL, selfPath, ARRAYSIZE(selfPath)) == 0) return;
+
+    HRESULT hrInit = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    BOOL needUninit = SUCCEEDED(hrInit);
+    if (FAILED(hrInit) && hrInit != RPC_E_CHANGED_MODE) return;
+
+    wchar_t targetPath[MAX_PATH] = {0};
+    IShellLinkW *pLink = NULL;
+    if (SUCCEEDED(CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER,
+                                   &IID_IShellLinkW, (void **)&pLink)) && pLink) {
+        IPersistFile *pFile = NULL;
+        if (SUCCEEDED(IShellLinkW_QueryInterface(pLink, &IID_IPersistFile, (void **)&pFile)) && pFile) {
+            if (SUCCEEDED(IPersistFile_Load(pFile, lnkPath, STGM_READ))) {
+                IShellLinkW_GetPath(pLink, targetPath, ARRAYSIZE(targetPath), NULL, 0);
+            }
+            IPersistFile_Release(pFile);
+        }
+        IShellLinkW_Release(pLink);
     }
-    if (lstrcmpiW(storedPath, selfPath) != 0 &&
-        GetFileAttributesW(storedPath) == INVALID_FILE_ATTRIBUTES) {
+    if (needUninit) CoUninitialize();
+
+    if (targetPath[0] != L'\0' &&
+        lstrcmpiW(targetPath, selfPath) != 0 &&
+        GetFileAttributesW(targetPath) == INVALID_FILE_ATTRIBUTES) {
         SetStartupEnabled(TRUE);
     }
 }
