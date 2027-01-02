@@ -2,6 +2,19 @@
 
 All notable changes to **AutoHangul** will be documented in this file.
 
+## [1.4.2] - 2027-01-03
+
+### Added
+- **Auto-detected `Ctrl + Shift` language switch support:** Reads Windows' `HKCU\Keyboard Layout\Toggle` setting (zero registry writes) on startup, setting changes, and unlock. If a PC is configured to switch input languages with `Ctrl + Shift`, AutoHangul tracks it cleanly (both press/release orders, shortcut pollution guard, and stuck-`Ctrl` self-healing) alongside `Left Alt + Shift`, `Win + Space`, and optional `Right Alt`.
+- **`--diag` diagnostic command:** Reports running state, INI path, Startup shortcut approval, detected toggle hotkey, active `HKL`s with `VK_HANGUL`/`VK_RMENU` scancodes, `NtQueryTimerResolution`, and a local hook micro-benchmark.
+
+### Changed
+- **Zero-syscall hook fast path:** Ordinary typing skips all `GetAsyncKeyState()` calls when the hook state machine is idle and not monitoring a switch; modifier/key checks are queried lazily only when needed.
+- **Lighter, faster IME polling:** Reduced `SendMessageTimeoutW` timeout from 35 ms to 15 ms, skipped `IMC_GETOPENSTATUS` when conversion mode is already non-Hangul, lowered top-level `fg` retry wait (`20 ms` → `10 ms`, non-Korean `12 ms`) and `AH_FALLBACK_MIN_MS` (`45 ms` → `30 ms`, IMM retry `12 ms`), and released `timeEndPeriod(1)` early with relaxed `16 ms` polling once Hangul is confirmed or the IME window is unresponsive.
+- **UIPI-safe layout switching:** `SwitchLayoutNonBlocking` stops immediately on `ERROR_ACCESS_DENIED` without poisoning `g_lastSwitch`, and falls back to the top-level window on other `PostMessageW` failures.
+- **Balanced scheduling priorities:** Kept the hook thread at `THREAD_PRIORITY_HIGHEST`, but restored default `NORMAL_PRIORITY_CLASS` and `THREAD_PRIORITY_NORMAL` for the process and worker thread.
+- **Universal E2E tests:** Layer 6 E2E suites detect whether the test machine uses `Ctrl + Shift` or `Left Alt + Shift`.
+
 ## [1.4.1] - 2027-01-02
 
 ### Fixed

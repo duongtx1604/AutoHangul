@@ -35,18 +35,21 @@ static void SendKey(WORD vk, WORD scan, DWORD extFlag) {
     SendInput(2, in, sizeof(INPUT));
 }
 
-/* Realistic human Left Alt + Shift press (Alt down -> Shift down -> Shift up -> Alt up) */
+/* Realistic human language-switch press (Left Alt+Shift or Ctrl+Shift per Windows setting) */
 static void PressLeftAltShift(int releaseAltFirst) {
+    BOOL useCtrl = E2eUsesCtrlShift();
+    WORD modVk   = useCtrl ? VK_LCONTROL : VK_LMENU;
+    WORD modScan = useCtrl ? 0x1D : 0x38;
     INPUT in;
     ZeroMemory(&in, sizeof(in));
-    in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LMENU;  in.ki.wScan = 0x38; SendInput(1, &in, sizeof(in));
+    in.type = INPUT_KEYBOARD; in.ki.wVk = modVk;     in.ki.wScan = modScan; SendInput(1, &in, sizeof(in));
     PumpMs(25);
     ZeroMemory(&in, sizeof(in));
     in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LSHIFT; in.ki.wScan = 0x2A; SendInput(1, &in, sizeof(in));
     PumpMs(25);
     if (releaseAltFirst) {
         ZeroMemory(&in, sizeof(in));
-        in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LMENU;  in.ki.wScan = 0x38; in.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &in, sizeof(in));
+        in.type = INPUT_KEYBOARD; in.ki.wVk = modVk;     in.ki.wScan = modScan; in.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &in, sizeof(in));
         PumpMs(25);
         ZeroMemory(&in, sizeof(in));
         in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LSHIFT; in.ki.wScan = 0x2A; in.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &in, sizeof(in));
@@ -55,21 +58,24 @@ static void PressLeftAltShift(int releaseAltFirst) {
         in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LSHIFT; in.ki.wScan = 0x2A; in.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &in, sizeof(in));
         PumpMs(25);
         ZeroMemory(&in, sizeof(in));
-        in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LMENU;  in.ki.wScan = 0x38; in.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &in, sizeof(in));
+        in.type = INPUT_KEYBOARD; in.ki.wVk = modVk;     in.ki.wScan = modScan; in.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &in, sizeof(in));
     }
 }
 
-/* Realistic human Shift-first Left Alt + Shift (Shift down -> Alt down -> Alt up -> Shift up) */
+/* Realistic human Shift-first language-switch press */
 static void PressLeftShiftAlt(void) {
+    BOOL useCtrl = E2eUsesCtrlShift();
+    WORD modVk   = useCtrl ? VK_LCONTROL : VK_LMENU;
+    WORD modScan = useCtrl ? 0x1D : 0x38;
     INPUT in;
     ZeroMemory(&in, sizeof(in));
     in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LSHIFT; in.ki.wScan = 0x2A; SendInput(1, &in, sizeof(in));
     PumpMs(25);
     ZeroMemory(&in, sizeof(in));
-    in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LMENU;  in.ki.wScan = 0x38; SendInput(1, &in, sizeof(in));
+    in.type = INPUT_KEYBOARD; in.ki.wVk = modVk;     in.ki.wScan = modScan; SendInput(1, &in, sizeof(in));
     PumpMs(25);
     ZeroMemory(&in, sizeof(in));
-    in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LMENU;  in.ki.wScan = 0x38; in.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &in, sizeof(in));
+    in.type = INPUT_KEYBOARD; in.ki.wVk = modVk;     in.ki.wScan = modScan; in.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &in, sizeof(in));
     PumpMs(25);
     ZeroMemory(&in, sizeof(in));
     in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LSHIFT; in.ki.wScan = 0x2A; in.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &in, sizeof(in));
@@ -283,15 +289,18 @@ static void RunSuiteOnControl(const char *suiteName, HWND hEdit) {
     TypeKeys(hEdit, "gks", buf, 64);
     Assert("9. Rapid multi-cycle KOR(A)->VIE->KOR->A->VIE->KOR ends in Hangul", IsHangul(buf), buf);
 
-    /* Case 10: Shortcut pollution (Left Alt + Shift + F) should NOT falsely trigger Hangul when in A mode */
+    /* Case 10: Shortcut pollution (Mod + Shift + F) should NOT falsely trigger Hangul when in A mode */
     EnsureMode(hEdit, 0x0412, 0); /* KOR in A mode */
     {
+        BOOL useCtrl = E2eUsesCtrlShift();
+        WORD modVk   = useCtrl ? VK_LCONTROL : VK_LMENU;
+        WORD modScan = useCtrl ? 0x1D : 0x38;
         INPUT in;
-        ZeroMemory(&in, sizeof(in)); in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LMENU;  in.ki.wScan = 0x38; SendInput(1, &in, sizeof(in)); PumpMs(15);
+        ZeroMemory(&in, sizeof(in)); in.type = INPUT_KEYBOARD; in.ki.wVk = modVk;     in.ki.wScan = modScan; SendInput(1, &in, sizeof(in)); PumpMs(15);
         ZeroMemory(&in, sizeof(in)); in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LSHIFT; in.ki.wScan = 0x2A; SendInput(1, &in, sizeof(in)); PumpMs(15);
         SendKey('F', 0x21, 0); PumpMs(15);
         ZeroMemory(&in, sizeof(in)); in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LSHIFT; in.ki.wScan = 0x2A; in.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &in, sizeof(in)); PumpMs(15);
-        ZeroMemory(&in, sizeof(in)); in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LMENU;  in.ki.wScan = 0x38; in.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &in, sizeof(in));
+        ZeroMemory(&in, sizeof(in)); in.type = INPUT_KEYBOARD; in.ki.wVk = modVk;     in.ki.wScan = modScan; in.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &in, sizeof(in));
     }
     PumpMs(100);
     TypeKeys(hEdit, "gks", buf, 64);

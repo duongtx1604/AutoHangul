@@ -25,6 +25,7 @@
 static HKL volatile  f_hkl;          /* Layout of the focused thread */
 static BOOL volatile f_appliesPost;  /* App applies WM_INPUTLANGCHANGEREQUEST at once */
 static BOOL volatile f_acceptsImm;   /* App honours WM_IME_CONTROL */
+static BOOL volatile f_postDenied;   /* Simulate UIPI ERROR_ACCESS_DENIED on PostMessageW */
 static LONG volatile f_conv, f_posts, f_inputs;
 static BYTE volatile f_keys[256];
 static BOOL f_addOk, f_modifyOk;     /* Explorer's answers to Shell_NotifyIcon */
@@ -43,6 +44,10 @@ static UINT WINAPI F_SendInput(UINT n, LPINPUT in, int cb) { (void)in; (void)cb;
 
 static BOOL WINAPI F_PostMessageW(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     (void)wp;
+    if (f_postDenied && msg == WM_INPUTLANGCHANGEREQUEST) {
+        SetLastError(ERROR_ACCESS_DENIED);
+        return FALSE;
+    }
     if (h == FOCUS && msg == WM_INPUTLANGCHANGEREQUEST) {
         if (f_appliesPost) f_hkl = (HKL)lp;
         InterlockedIncrement(&f_posts);
@@ -106,7 +111,7 @@ static LSTATUS WINAPI F_RegQueryValueExW(HKEY k, LPCWSTR v, LPDWORD r, LPDWORD t
 
 /* --- Helpers --- */
 static void ResetWorld(HKL hkl, LONG conv) {
-    f_hkl = hkl; f_conv = conv; f_appliesPost = TRUE; f_acceptsImm = TRUE;
+    f_hkl = hkl; f_conv = conv; f_appliesPost = TRUE; f_acceptsImm = TRUE; f_postDenied = FALSE;
     f_posts = f_inputs = 0;
     for (int i = 0; i < 256; i++) f_keys[i] = 0;
     ZeroMemory(&g_lastSwitch, sizeof(g_lastSwitch));
@@ -175,6 +180,15 @@ static void sim_press_before_slow_app_applies_layout(void) {
     Sleep(PENDING_SWITCH_MS + 50); /* App ignored the requests: start again from the real layout */
     TF_ASSERT_EQ(SwitchLayoutNonBlocking(1, &info, &next), 0x042A);
     StopWorker();
+}
+
+static void sim_uipi_denied_post_does_not_poison_last_switch(void) {
+    ResetWorld(KOR, 1); f_postDenied = TRUE;
+    FocusInfo info; HKL next = NULL;
+    TF_ASSERT_EQ(SwitchLayoutNonBlocking(1, &info, &next), 0);
+    TF_ASSERT(g_lastSwitch.toHkl == NULL);
+    TF_ASSERT_EQ(f_posts, 0);
+    CloseHandle(g_hWorkEvent); g_hWorkEvent = NULL;
 }
 
 static void sim_quit_during_monitor_is_immediate(void) {
@@ -254,6 +268,7 @@ int main(void) {
     TF_RUN(sim_second_switch_right_after_first_is_not_lost);
     TF_RUN(sim_presses_queued_while_busy_are_all_counted);
     TF_RUN(sim_press_before_slow_app_applies_layout);
+    TF_RUN(sim_uipi_denied_post_does_not_poison_last_switch);
     TF_RUN(sim_quit_during_monitor_is_immediate);
     TF_RUN(sim_newest_request_wins);
     TF_RUN(sim_no_vk_hangul_while_win_or_ctrl_held);

@@ -6,16 +6,19 @@
 
 void AhHook_Reset(AhHookState *st) {
     if (!st) return;
-    st->laltDown       = FALSE;
-    st->shiftDown      = FALSE;
-    st->winDown        = FALSE;
-    st->comboArmed     = FALSE;
-    st->comboPolluted  = FALSE;
-    st->raltSwallowing = FALSE;
-    st->raltDownTimeMs = 0;
-    st->winSpaceArmed  = FALSE;
-    st->altGrFresh     = FALSE;
-    st->altGrTap       = FALSE;
+    st->laltDown          = FALSE;
+    st->shiftDown         = FALSE;
+    st->winDown           = FALSE;
+    st->ctrlDown          = FALSE;
+    st->comboArmed        = FALSE;
+    st->comboPolluted     = FALSE;
+    st->ctrlComboArmed    = FALSE;
+    st->ctrlComboPolluted = FALSE;
+    st->raltSwallowing    = FALSE;
+    st->raltDownTimeMs    = 0;
+    st->winSpaceArmed     = FALSE;
+    st->altGrFresh        = FALSE;
+    st->altGrTap          = FALSE;
 }
 
 AhHookResult AhHook_ProcessKey(AhHookState *st,
@@ -61,6 +64,13 @@ AhHookResult AhHook_ProcessKey(AhHookState *st,
         st->winDown       = FALSE;
         st->winSpaceArmed = FALSE;
     }
+    if (st->ctrlDown && !ev->osCtrlDown && !((vk == VK_LCONTROL || vk == VK_RCONTROL) && ev->isUp)) {
+        st->ctrlDown = FALSE;
+        if (!st->shiftDown) {
+            st->ctrlComboArmed    = FALSE;
+            st->ctrlComboPolluted = FALSE;
+        }
+    }
     /*
      * NOTE: NEVER clear st->raltSwallowing using GetAsyncKeyState!
      * Because WH_KEYBOARD_LL swallows Right Alt (return 1), Windows never updates
@@ -80,13 +90,47 @@ AhHookResult AhHook_ProcessKey(AhHookState *st,
         st->altGrTap = FALSE; /* AltGr is being used to type a character, not as a switch key */
     }
 
+    if (vk == VK_LCONTROL || vk == VK_RCONTROL) {
+        if (ev->isDown) {
+            if (!st->ctrlDown && !st->shiftDown) {
+                st->ctrlComboPolluted = FALSE;
+            }
+            st->ctrlDown = TRUE;
+            if (st->laltDown || st->shiftDown) {
+                st->comboPolluted = TRUE;
+                st->comboArmed    = FALSE;
+            }
+            if (st->laltDown || st->winDown) {
+                st->ctrlComboPolluted = TRUE;
+                st->ctrlComboArmed    = FALSE;
+            } else if (st->shiftDown && !st->ctrlComboPolluted) {
+                st->ctrlComboArmed = TRUE;
+            }
+        } else if (ev->isUp) {
+            if (ev->ctrlShiftSwitch && st->ctrlComboArmed && !st->ctrlComboPolluted) {
+                st->ctrlComboArmed = FALSE;
+                res.action = AH_ACT_LANG_SWITCH;
+            }
+            st->ctrlDown = FALSE;
+            if (!st->shiftDown) {
+                st->ctrlComboPolluted = FALSE;
+                st->ctrlComboArmed    = FALSE;
+            }
+        }
+        return res;
+    }
+
     if (vk == VK_LMENU) {
         if (ev->isDown) {
             if (!st->laltDown && !st->shiftDown) {
                 st->comboPolluted = FALSE;
             }
             st->laltDown = TRUE;
-            if (st->shiftDown && !st->comboPolluted) {
+            if (st->ctrlDown || st->shiftDown) {
+                st->ctrlComboPolluted = TRUE;
+                st->ctrlComboArmed    = FALSE;
+            }
+            if (st->shiftDown && !st->ctrlDown && !st->winDown && !st->comboPolluted) {
                 st->comboArmed = TRUE;
             }
         } else if (ev->isUp) {
@@ -108,13 +152,22 @@ AhHookResult AhHook_ProcessKey(AhHookState *st,
             if (!st->laltDown && !st->shiftDown) {
                 st->comboPolluted = FALSE;
             }
+            if (!st->ctrlDown && !st->shiftDown) {
+                st->ctrlComboPolluted = FALSE;
+            }
             st->shiftDown = TRUE;
-            if (st->laltDown && !st->comboPolluted) {
+            if (st->laltDown && !st->ctrlDown && !st->winDown && !st->comboPolluted) {
                 st->comboArmed = TRUE;
+            }
+            if (st->ctrlDown && !st->laltDown && !st->winDown && !st->ctrlComboPolluted) {
+                st->ctrlComboArmed = TRUE;
             }
         } else if (ev->isUp) {
             if (st->comboArmed && !st->comboPolluted) {
                 st->comboArmed = FALSE;
+                res.action = AH_ACT_LANG_SWITCH;
+            } else if (ev->ctrlShiftSwitch && st->ctrlComboArmed && !st->ctrlComboPolluted) {
+                st->ctrlComboArmed = FALSE;
                 res.action = AH_ACT_LANG_SWITCH;
             }
             st->shiftDown = FALSE;
@@ -122,13 +175,21 @@ AhHookResult AhHook_ProcessKey(AhHookState *st,
                 st->comboPolluted = FALSE;
                 st->comboArmed    = FALSE;
             }
+            if (!st->ctrlDown) {
+                st->ctrlComboPolluted = FALSE;
+                st->ctrlComboArmed    = FALSE;
+            }
         }
         return res;
     }
 
     if (vk == VK_LWIN || vk == VK_RWIN) {
         if (ev->isDown) {
-            st->winDown = TRUE;
+            st->winDown           = TRUE;
+            st->comboPolluted     = TRUE;
+            st->comboArmed        = FALSE;
+            st->ctrlComboPolluted = TRUE;
+            st->ctrlComboArmed    = FALSE;
         } else if (ev->isUp) {
             /*
              * Windows may only commit the Win+Space choice when Win is released, and Win is
@@ -215,13 +276,23 @@ AhHookResult AhHook_ProcessKey(AhHookState *st,
             st->comboPolluted = TRUE;
             st->comboArmed    = FALSE;
         }
+        if (st->ctrlDown || st->shiftDown) {
+            st->ctrlComboPolluted = TRUE;
+            st->ctrlComboArmed    = FALSE;
+        }
         return res;
     }
 
     /* Any other key */
-    if (ev->isDown && (st->laltDown || st->shiftDown)) {
-        st->comboPolluted = TRUE;
-        st->comboArmed    = FALSE;
+    if (ev->isDown && (st->laltDown || st->shiftDown || st->ctrlDown)) {
+        if (st->laltDown || st->shiftDown) {
+            st->comboPolluted = TRUE;
+            st->comboArmed    = FALSE;
+        }
+        if (st->ctrlDown || st->shiftDown) {
+            st->ctrlComboPolluted = TRUE;
+            st->ctrlComboArmed    = FALSE;
+        }
     } else if (ev->isDown && workerMonitoring &&
                ((vk >= 'A' && vk <= 'Z') || (vk >= '0' && vk <= '9'))) {
         res.action = AH_ACT_KEY_TYPED;
@@ -283,7 +354,7 @@ AhImeDecision AhMonitor_Step(AhMonitorState *ms, const AhImeObservation *obs) {
             }
 
             /* Retry IMM32 once more early (e.g. TSF settled after t=0ms) */
-            if (ms->imcAttempts == 1 && obs->elapsedMs >= 16) {
+            if (ms->imcAttempts == 1 && obs->elapsedMs >= 12) {
                 ms->imcAttempts = 2;
                 return AH_IME_SET_IMM;
             }
@@ -376,6 +447,7 @@ AhCliCommand AhCli_ParseArgs(int argc, const wchar_t *const *argv) {
         if (ArgEquals(argv[i], L"--remove-startup"))      return AH_CLI_REMOVE_STARTUP;
         if (ArgEquals(argv[i], L"--enable-ralt-switch"))  return AH_CLI_ENABLE_RALT;
         if (ArgEquals(argv[i], L"--disable-ralt-switch")) return AH_CLI_DISABLE_RALT;
+        if (ArgEquals(argv[i], L"--diag"))                return AH_CLI_DIAG;
         return AH_CLI_UNKNOWN;
     }
     return AH_CLI_RUN;

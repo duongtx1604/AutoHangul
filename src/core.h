@@ -13,7 +13,7 @@ extern "C" {
 #define AH_INJECTED_TAG         ((ULONG_PTR)0x41484E47UL) /* 'AHNG' */
 #define AH_MONITOR_INTERVAL_MS  2
 #define AH_MONITOR_DURATION_MS  250
-#define AH_FALLBACK_MIN_MS      45
+#define AH_FALLBACK_MIN_MS      30
 #define AH_ALTGR_TAP_MAX_MS     500
 
 #ifndef IME_CMODE_NATIVE
@@ -53,14 +53,18 @@ typedef struct {
     DWORD     timeMs;            /* Event timestamp (kb->time) for repeat vs missed-KEYUP detection */
     BOOL      osSelfDown;        /* OS already saw THIS key go down (i.e. this is a repeat of a passed press) */
     BOOL      isAltGrCtrl;       /* Fake Left Ctrl that Windows inserts before Right Alt on AltGr layouts */
+    BOOL      ctrlShiftSwitch;   /* Windows Toggle hotkey is set to Ctrl+Shift ("2") */
 } AhKeyEvent;
 
 typedef struct {
     BOOL  laltDown;
     BOOL  shiftDown;
     BOOL  winDown;
+    BOOL  ctrlDown;
     BOOL  comboArmed;
     BOOL  comboPolluted;
+    BOOL  ctrlComboArmed;
+    BOOL  ctrlComboPolluted;
     BOOL  raltSwallowing;
     DWORD raltDownTimeMs;
     BOOL  winSpaceArmed;         /* Space was pressed during the current Win hold */
@@ -140,7 +144,8 @@ typedef enum {
     AH_CLI_REMOVE_STARTUP  = 4,
     AH_CLI_ENABLE_RALT     = 5,
     AH_CLI_DISABLE_RALT    = 6,
-    AH_CLI_UNKNOWN         = 7
+    AH_CLI_DIAG            = 7,
+    AH_CLI_UNKNOWN         = 8
 } AhCliCommand;
 
 AhCliCommand AhCli_ParseArgs(int argc, const wchar_t *const *argv);

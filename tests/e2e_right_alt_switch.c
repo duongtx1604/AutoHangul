@@ -47,11 +47,14 @@ static void PressRightAltHeldRepeat(void) {
 }
 
 static void PressLeftAltShift(void) {
+    BOOL useCtrl = E2eUsesCtrlShift();
+    WORD modVk   = useCtrl ? VK_LCONTROL : VK_LMENU;
+    WORD modScan = useCtrl ? 0x1D : 0x38;
     INPUT in;
-    ZeroMemory(&in, sizeof(in)); in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LMENU;  in.ki.wScan = 0x38; SendInput(1, &in, sizeof(in)); PumpMs(25);
+    ZeroMemory(&in, sizeof(in)); in.type = INPUT_KEYBOARD; in.ki.wVk = modVk;     in.ki.wScan = modScan; SendInput(1, &in, sizeof(in)); PumpMs(25);
     ZeroMemory(&in, sizeof(in)); in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LSHIFT; in.ki.wScan = 0x2A; SendInput(1, &in, sizeof(in)); PumpMs(25);
     ZeroMemory(&in, sizeof(in)); in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LSHIFT; in.ki.wScan = 0x2A; in.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &in, sizeof(in)); PumpMs(25);
-    ZeroMemory(&in, sizeof(in)); in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LMENU;  in.ki.wScan = 0x38; in.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &in, sizeof(in));
+    ZeroMemory(&in, sizeof(in)); in.type = INPUT_KEYBOARD; in.ki.wVk = modVk;     in.ki.wScan = modScan; in.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &in, sizeof(in));
 }
 
 static void TypeKeys(HWND hEdit, const char *keys, wchar_t *outBuf, int cap) {

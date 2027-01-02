@@ -5,6 +5,29 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#pragma comment(lib, "advapi32.lib")
+
+static BOOL E2eToggleIsCtrlShift(HKEY hKey, const wchar_t *valueName) {
+    wchar_t buf[16];
+    DWORD type = 0, size = sizeof(buf);
+    LONG rc = RegQueryValueExW(hKey, valueName, NULL, &type, (LPBYTE)buf, &size);
+    if (rc != ERROR_SUCCESS || type != REG_SZ || size < sizeof(wchar_t)) return FALSE;
+    buf[(sizeof(buf) / sizeof(buf[0])) - 1] = L'\0';
+    return (CompareStringOrdinal(buf, -1, L"2", -1, FALSE) == CSTR_EQUAL);
+}
+
+static BOOL E2eUsesCtrlShift(void) {
+    HKEY hKey = NULL;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Keyboard Layout\\Toggle", 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+        return FALSE;
+    }
+    BOOL yes = E2eToggleIsCtrlShift(hKey, L"Language Hotkey") ||
+               E2eToggleIsCtrlShift(hKey, L"Hotkey")          ||
+               E2eToggleIsCtrlShift(hKey, L"Layout Hotkey");
+    RegCloseKey(hKey);
+    return yes;
+}
+
 /* Modifiers the OS currently considers held. A stuck one explains "typed nothing" failures. */
 static void PrintHeldModifiers(void) {
     static const struct { int vk; const char *name; } keys[] = {

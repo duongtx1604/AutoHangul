@@ -27,7 +27,7 @@ Khi bạn dùng **Tiếng Hàn (`한국어` — Microsoft IME)** song song với
 
 ## AutoHangul giải quyết triệt để
 
-- **Tự động chuyển ngay sang `가` (< 2 ms):** Mỗi khi bạn bấm `Left Alt + Shift` hoặc `Win + Space` sang tiếng Hàn, AutoHangul ép ngay bộ gõ sang Hangul (`가`) nhanh tới mức không thể cảm nhận độ trễ.
+- **Tự động chuyển ngay sang `가` (< 2 ms):** Mỗi khi bạn bấm `Left Alt + Shift`, `Ctrl + Shift` (tự nhận diện theo cấu hình Windows) hoặc `Win + Space` sang tiếng Hàn, AutoHangul ép ngay bộ gõ sang Hangul (`가`) nhanh tới mức không thể cảm nhận độ trễ. Có sẵn cờ `--diag` để kiểm tra cấu hình phím tắt, `HKL`, timer và độ trễ hook trên từng máy.
 - **Tùy chọn đổi ngôn ngữ 1 phím bằng `Right Alt` (`Right Alt switches language`):** Bạn có thể giữ mặc định (`Right Alt` đổi `가 ↔ A`), **hoặc bật tùy chọn này** trong menu khay hệ thống để bấm **`Right Alt`** chuyển thẳng giữa **Tiếng Hàn (`가`) ↔ Tiếng Việt / ngôn ngữ khác** giống hệt `Left Alt + Shift` chỉ bằng 1 phím duy nhất!
 - **Viết bằng C thuần Win32:** Siêu nhẹ (~165 KB, RAM riêng chỉ ~2.6 MB), không cần cài .NET hay AutoHotkey, **0% CPU khi chờ**, 100% offline.
 - **Icon đơn sắc chuẩn Windows 11:** Chữ `가` tối giản đồng bộ với các icon hệ thống của Windows 11, có thêm gạch chân xanh để không nhầm với biểu tượng `가` của chính bộ gõ Windows. Tự chuyển màu tối khi dùng Light Mode; khi tạm dừng, gạch chân chuyển xám kèm nét gạch chéo.

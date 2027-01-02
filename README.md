@@ -37,7 +37,7 @@ Windows 10/11 provides **no built-in setting** to remove the English (`A`) sub-m
 
 **AutoHangul** is a tiny, zero-dependency native **Win32 C** tray utility built specifically for **multilingual Windows users who type Korean alongside other input methods**.
 
-- **Instant Hangul on language switch:** Whenever you switch to Korean via **`Left Alt + Shift`** or **`Win + Space`**, AutoHangul automatically forces Microsoft Korean IME into **Hangul (`가`)** mode within **< 2 ms** — imperceptible even for fast typists.
+- **Instant Hangul on language switch:** Whenever you switch to Korean via **`Left Alt + Shift`**, **`Ctrl + Shift`** (auto-detected from Windows settings), or **`Win + Space`**, AutoHangul automatically forces Microsoft Korean IME into **Hangul (`가`)** mode within **< 2 ms** — imperceptible even for fast typists.
 - **`Right Alt` (`한/영`) — your choice of two modes:**
   - **Default mode:** `Right Alt` toggles `가 ↔ A` inside Korean normally (AutoHangul never interferes).
   - **Optional 1-Key Language Switch mode (*Right Alt switches language*, off by default):** Repurposes `Right Alt` (`한/영`) into a single-key language switcher — tap `Right Alt` once to flip directly between **Korean (`가`) ↔ Vietnamese / Japanese / Chinese / English** using non-blocking `WM_INPUTLANGCHANGEREQUEST` (zero synthetic `Alt` keys, zero menu-bar focus loss, zero screen stutter). Works across Win32, TSF, and Chromium/Electron (`Chrome`, `Edge`, `VS Code`).
@@ -70,6 +70,7 @@ AutoHangul.exe --enable-ralt-switch   # Enable optional 1-key Right Alt language
 AutoHangul.exe --disable-ralt-switch  # Restore default Right Alt (가 ↔ A) behavior (in AutoHangul.ini)
 AutoHangul.exe --stop                 # Gracefully exit a running instance
 AutoHangul.exe --status               # Exit code 0 if running, 1 if not running
+AutoHangul.exe --diag                 # Print local hotkey, HKL, timer and hook benchmark diagnostics
 ```
 
 AutoHangul is a windowed app, so PowerShell does not wait for it or set `$LASTEXITCODE`. To read an exit code:

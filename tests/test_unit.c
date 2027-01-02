@@ -408,6 +408,69 @@ static void test_layout_cycling_2_and_3_languages(void) {
     TF_ASSERT(!AhLayout_SelectNth(three, 3, three[0], 0x0412, 0).found);
 }
 
+static void test_ctrl_shift_switch_both_orders_and_pollution(void) {
+    AhHookState st; AhHook_Reset(&st);
+    AhKeyEvent e; AhHookResult r;
+
+    /* Ctrl-first, Shift-second, Shift released first (ctrlShiftSwitch = TRUE) */
+    e = MakeKey(VK_LCONTROL, TRUE, FALSE, FALSE, FALSE, TRUE, 100); e.ctrlShiftSwitch = TRUE;
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+    e = MakeKey(VK_LSHIFT, TRUE, FALSE, TRUE, FALSE, TRUE, 120); e.ctrlShiftSwitch = TRUE;
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT(st.ctrlComboArmed);
+    e = MakeKey(VK_LSHIFT, FALSE, FALSE, FALSE, FALSE, TRUE, 140); e.ctrlShiftSwitch = TRUE;
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.action, AH_ACT_LANG_SWITCH);
+    e = MakeKey(VK_LCONTROL, FALSE, FALSE, FALSE, FALSE, FALSE, 160); e.ctrlShiftSwitch = TRUE;
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+
+    /* Shift-first, Ctrl-second, Ctrl released first (ctrlShiftSwitch = TRUE) */
+    e = MakeKey(VK_RSHIFT, TRUE, FALSE, TRUE, FALSE, FALSE, 200); e.ctrlShiftSwitch = TRUE;
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey(VK_RCONTROL, TRUE, FALSE, TRUE, FALSE, TRUE, 220); e.ctrlShiftSwitch = TRUE;
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey(VK_RCONTROL, FALSE, FALSE, TRUE, FALSE, FALSE, 240); e.ctrlShiftSwitch = TRUE;
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.action, AH_ACT_LANG_SWITCH);
+    e = MakeKey(VK_RSHIFT, FALSE, FALSE, FALSE, FALSE, FALSE, 260); e.ctrlShiftSwitch = TRUE;
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+
+    /* Polluted Ctrl+Shift+C / F / P must NEVER trigger */
+    e = MakeKey(VK_LCONTROL, TRUE, FALSE, FALSE, FALSE, TRUE, 300); e.ctrlShiftSwitch = TRUE;
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey(VK_LSHIFT, TRUE, FALSE, TRUE, FALSE, TRUE, 310); e.ctrlShiftSwitch = TRUE;
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey('C', TRUE, FALSE, TRUE, FALSE, TRUE, 320); e.ctrlShiftSwitch = TRUE;
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey('C', FALSE, FALSE, TRUE, FALSE, TRUE, 330); e.ctrlShiftSwitch = TRUE;
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey(VK_LSHIFT, FALSE, FALSE, FALSE, FALSE, TRUE, 340); e.ctrlShiftSwitch = TRUE;
+    TF_ASSERT_EQ(AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE).action, AH_ACT_NONE);
+    e = MakeKey(VK_LCONTROL, FALSE, FALSE, FALSE, FALSE, FALSE, 350); e.ctrlShiftSwitch = TRUE;
+    TF_ASSERT_EQ(AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE).action, AH_ACT_NONE);
+
+    /* Disabled when Windows hotkey is NOT Ctrl+Shift (ctrlShiftSwitch = FALSE) */
+    e = MakeKey(VK_LCONTROL, TRUE, FALSE, FALSE, FALSE, TRUE, 400);
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey(VK_LSHIFT, TRUE, FALSE, TRUE, FALSE, TRUE, 410);
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey(VK_LSHIFT, FALSE, FALSE, FALSE, FALSE, TRUE, 420);
+    TF_ASSERT_EQ(AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE).action, AH_ACT_NONE);
+    e = MakeKey(VK_LCONTROL, FALSE, FALSE, FALSE, FALSE, FALSE, 430);
+    TF_ASSERT_EQ(AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE).action, AH_ACT_NONE);
+
+    /* Stuck Ctrl self-heals when OS reports Ctrl UP */
+    e = MakeKey(VK_LCONTROL, TRUE, FALSE, FALSE, FALSE, TRUE, 500); e.ctrlShiftSwitch = TRUE;
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT(st.ctrlDown);
+    e = MakeKey('A', TRUE, FALSE, FALSE, FALSE, FALSE, 550); e.ctrlShiftSwitch = TRUE;
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT(!st.ctrlDown);
+}
+
 static void test_cli_parser_all_flags(void) {
     const wchar_t *a0[] = { L"AutoHangul.exe" };
     const wchar_t *a1[] = { L"AutoHangul.exe", L"--stop" };
@@ -416,7 +479,8 @@ static void test_cli_parser_all_flags(void) {
     const wchar_t *a4[] = { L"AutoHangul.exe", L"--remove-startup" };
     const wchar_t *a5[] = { L"AutoHangul.exe", L"--enable-ralt-switch" };
     const wchar_t *a6[] = { L"AutoHangul.exe", L"--disable-ralt-switch" };
-    const wchar_t *a7[] = { L"AutoHangul.exe", L"--bogus" };
+    const wchar_t *a7[] = { L"AutoHangul.exe", L"--diag" };
+    const wchar_t *a8[] = { L"AutoHangul.exe", L"--bogus" };
 
     TF_ASSERT_EQ(AhCli_ParseArgs(1, a0), AH_CLI_RUN);
     TF_ASSERT_EQ(AhCli_ParseArgs(2, a1), AH_CLI_STOP);
@@ -425,7 +489,8 @@ static void test_cli_parser_all_flags(void) {
     TF_ASSERT_EQ(AhCli_ParseArgs(2, a4), AH_CLI_REMOVE_STARTUP);
     TF_ASSERT_EQ(AhCli_ParseArgs(2, a5), AH_CLI_ENABLE_RALT);
     TF_ASSERT_EQ(AhCli_ParseArgs(2, a6), AH_CLI_DISABLE_RALT);
-    TF_ASSERT_EQ(AhCli_ParseArgs(2, a7), AH_CLI_UNKNOWN);
+    TF_ASSERT_EQ(AhCli_ParseArgs(2, a7), AH_CLI_DIAG);
+    TF_ASSERT_EQ(AhCli_ParseArgs(2, a8), AH_CLI_UNKNOWN);
 }
 
 static void test_path_helpers(void) {
@@ -463,6 +528,7 @@ int main(void) {
     TF_RUN(test_ime_reverted_imm_escalates_to_vk_hangul);
     TF_RUN(test_ime_switches_away_to_vietnamese_stops);
     TF_RUN(test_layout_cycling_2_and_3_languages);
+    TF_RUN(test_ctrl_shift_switch_both_orders_and_pollution);
     TF_RUN(test_cli_parser_all_flags);
     TF_RUN(test_path_helpers);
     return TfSummary("UNIT TESTS");
