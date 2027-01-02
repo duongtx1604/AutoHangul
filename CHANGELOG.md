@@ -5,8 +5,9 @@ All notable changes to **AutoHangul** will be documented in this file.
 ## [1.4.2] - 2027-01-03
 
 ### Added
-- **Auto-detected `Ctrl + Shift` language switch support:** Reads Windows' `HKCU\Keyboard Layout\Toggle` setting (zero registry writes) on startup, setting changes, and unlock. If a PC is configured to switch input languages with `Ctrl + Shift`, AutoHangul tracks it cleanly (both press/release orders, shortcut pollution guard, and stuck-`Ctrl` self-healing) alongside `Left Alt + Shift`, `Win + Space`, and optional `Right Alt`.
-- **`--diag` diagnostic command:** Reports running state, INI path, Startup shortcut approval, detected toggle hotkey, active `HKL`s with `VK_HANGUL`/`VK_RMENU` scancodes, `NtQueryTimerResolution`, and a local hook micro-benchmark.
+- **Auto-detected `Ctrl + Shift` and `Grave Accent (~)` language switch support:** Reads Windows' `HKCU\Keyboard Layout\Toggle` setting (zero registry writes) on startup, setting changes, resume, and unlock. Supports `Ctrl + Shift` (`"2"`), `Grave Accent (~)` (`"4"`), `Left Alt + Shift`, `Win + Space`, and optional `Right Alt`.
+- **Instant taskbar/shell indicator sync (`HSHELL_LANGUAGE`):** Asynchronously broadcasts `SHELLHOOK` / `HSHELL_LANGUAGE` via non-blocking `PostMessageW(HWND_BROADCAST, ...)` once a switch settles (and after Hangul is confirmed), so Explorer and third-party taskbars/docks (such as Smooth) update their language icon immediately instead of waiting for a 2-second polling tick.
+- **`--diag` diagnostic command:** Reports running state, INI path, Startup shortcut approval, detected toggle hotkey, `SHELLHOOK` status, active `HKL`s with `VK_HANGUL`/`VK_RMENU` scancodes, `NtQueryTimerResolution`, and a local hook micro-benchmark.
 
 ### Changed
 - **Zero-syscall hook fast path:** Ordinary typing skips all `GetAsyncKeyState()` calls when the hook state machine is idle and not monitoring a switch; modifier/key checks are queried lazily only when needed.

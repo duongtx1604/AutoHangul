@@ -54,6 +54,7 @@ typedef struct {
     BOOL      osSelfDown;        /* OS already saw THIS key go down (i.e. this is a repeat of a passed press) */
     BOOL      isAltGrCtrl;       /* Fake Left Ctrl that Windows inserts before Right Alt on AltGr layouts */
     BOOL      ctrlShiftSwitch;   /* Windows Toggle hotkey is set to Ctrl+Shift ("2") */
+    BOOL      graveSwitch;       /* Windows Toggle hotkey is set to Grave Accent ~ ("4") */
 } AhKeyEvent;
 
 typedef struct {

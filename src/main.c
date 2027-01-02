@@ -34,6 +34,9 @@
 #ifndef IMC_SETOPENSTATUS
 #define IMC_SETOPENSTATUS     0x0006
 #endif
+#ifndef HSHELL_LANGUAGE
+#define HSHELL_LANGUAGE       8
+#endif
 
 #define WM_APP_TRAY           (WM_APP + 1)
 #define WM_APP_QUIT_SIGNAL    (WM_APP + 2)
@@ -93,6 +96,7 @@ static HINSTANCE       g_hInst            = NULL;
 static HWND            g_hwnd             = NULL;
 static HHOOK           g_kbHook           = NULL;
 static UINT            g_msgTaskbar       = 0;
+static UINT            g_msgShellHook     = 0;
 static BOOL            g_trayAdded        = FALSE;
 static int             g_trayRetries      = 0;
 static HICON           g_iconActive       = NULL;
@@ -106,6 +110,7 @@ static NOTIFYICONDATAW g_nid              = {0};
 static volatile LONG   g_enabled          = 1;
 static volatile LONG   g_rightAltSwitch   = 0; /* Off by default */
 static volatile LONG   g_ctrlShiftHotkey  = 0; /* Auto-detected from HKCU\Keyboard Layout\Toggle */
+static volatile LONG   g_graveHotkey      = 0; /* Auto-detected from HKCU\Keyboard Layout\Toggle ("4") */
 static volatile LONG   g_workFlags        = 0;
 static volatile LONG   g_raltPresses      = 0; /* Right Alt presses not yet handled by the worker */
 static volatile LONG   g_workerMonitoring = 0;
@@ -191,7 +196,7 @@ static HWND GetTargetImeWnd(const FocusInfo *info) {
     return imeWnd;
 }
 
-static BOOL ToggleValueIsCtrlShift(HKEY hKey, const wchar_t *valueName) {
+static BOOL ToggleValueEquals(HKEY hKey, const wchar_t *valueName, const wchar_t *expected) {
     wchar_t buf[16];
     DWORD type = 0, size = sizeof(buf);
     LONG rc = RegQueryValueExW(hKey, valueName, NULL, &type, (LPBYTE)buf, &size);
@@ -199,19 +204,30 @@ static BOOL ToggleValueIsCtrlShift(HKEY hKey, const wchar_t *valueName) {
         return FALSE;
     }
     buf[ARRAYSIZE(buf) - 1] = L'\0';
-    return (CompareStringOrdinal(buf, -1, L"2", -1, FALSE) == CSTR_EQUAL);
+    return (CompareStringOrdinal(buf, -1, expected, -1, FALSE) == CSTR_EQUAL);
 }
 
-static BOOL IsCtrlShiftHotkeyEnabled(void) {
+static void RefreshWindowsHotkeys(void) {
+    BOOL ctrlShift = FALSE;
+    BOOL grave     = FALSE;
     HKEY hKey = NULL;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, TOGGLE_HOTKEY_KEY, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
-        return FALSE;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, TOGGLE_HOTKEY_KEY, 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        ctrlShift = ToggleValueEquals(hKey, L"Language Hotkey", L"2") ||
+                    ToggleValueEquals(hKey, L"Hotkey",          L"2") ||
+                    ToggleValueEquals(hKey, L"Layout Hotkey",   L"2");
+        grave     = ToggleValueEquals(hKey, L"Language Hotkey", L"4") ||
+                    ToggleValueEquals(hKey, L"Hotkey",          L"4") ||
+                    ToggleValueEquals(hKey, L"Layout Hotkey",   L"4");
+        RegCloseKey(hKey);
     }
-    BOOL enabled = ToggleValueIsCtrlShift(hKey, L"Language Hotkey") ||
-                   ToggleValueIsCtrlShift(hKey, L"Hotkey")          ||
-                   ToggleValueIsCtrlShift(hKey, L"Layout Hotkey");
-    RegCloseKey(hKey);
-    return enabled;
+    InterlockedExchange(&g_ctrlShiftHotkey, ctrlShift ? 1 : 0);
+    InterlockedExchange(&g_graveHotkey,     grave     ? 1 : 0);
+}
+
+static void NotifyShellLanguageChanged(HKL hkl) {
+    if (g_msgShellHook != 0) {
+        PostMessageW(HWND_BROADCAST, g_msgShellHook, (WPARAM)HSHELL_LANGUAGE, (LPARAM)hkl);
+    }
 }
 
 static BOOL QueryImeStatus(HWND imeWnd, DWORD_PTR *outConv, BOOL *outGotOpen, DWORD_PTR *outOpen) {
@@ -355,6 +371,7 @@ static void RunHangulMonitor(BOOL requireSawChange, HKL retryFgHkl, HWND retryFg
     BOOL hiRes = (timeBeginPeriod(1) == TIMERR_NOERROR);
     ULONGLONG startMs = GetTickCount64();
     BOOL retriedFg = FALSE;
+    BOOL notifiedShell = FALSE;
 
     for (;;) {
         if (!InterlockedCompareExchange(&g_enabled, 1, 1)) break;
@@ -403,16 +420,26 @@ static void RunHangulMonitor(BOOL requireSawChange, HKL retryFgHkl, HWND retryFg
         DWORD waitMs = AH_MONITOR_INTERVAL_MS;
         if (dec == AH_IME_SET_IMM && imeWnd) {
             DWORD_PTR dummy = 0;
+            notifiedShell = FALSE;
             /* Open IME FIRST, then set native Hangul conversion mode */
             SendMessageTimeoutW(imeWnd, WM_IME_CONTROL, IMC_SETOPENSTATUS,
                                 1, SMTO_ABORTIFHUNG | SMTO_NORMAL, IME_MSG_TIMEOUT_MS, &dummy);
             SendMessageTimeoutW(imeWnd, WM_IME_CONTROL, IMC_SETCONVERSIONMODE,
                                 (LPARAM)IME_CMODE_NATIVE, SMTO_ABORTIFHUNG | SMTO_NORMAL, IME_MSG_TIMEOUT_MS, &dummy);
         } else if (dec == AH_IME_SEND_VK_HANGUL) {
+            notifiedShell = FALSE;
             SendHangulKey(info.hkl);
         } else if (dec == AH_IME_DONE) {
+            if (ms.hangulConfirmed && !notifiedShell) {
+                NotifyShellLanguageChanged(info.hkl);
+                notifiedShell = TRUE;
+            }
             break;
         } else if (dec == AH_IME_CONFIRMED || (info.lang == AH_LANG_KOREAN && !obs.gotConv)) {
+            if (dec == AH_IME_CONFIRMED && !notifiedShell) {
+                NotifyShellLanguageChanged(info.hkl);
+                notifiedShell = TRUE;
+            }
             /* Hangul confirmed or IME window unresponsive: release high-res timer early & poll gently */
             if (hiRes) {
                 timeEndPeriod(1);
@@ -463,12 +490,27 @@ static DWORD WINAPI WorkerThreadProc(LPVOID param) {
 
             if (nextLang == AH_LANG_KOREAN) {
                 RunHangulMonitor(TRUE, nextHkl, initInfo.fg, initTarget);
-            } else if (nextHkl && initInfo.fg && initInfo.fg != initTarget) {
-                if (WaitForSingleObject(g_hWorkEvent, 12) == WAIT_TIMEOUT) {
+            } else if (nextLang != 0) {
+                ULONGLONG tStart = GetTickCount64();
+                BOOL retriedFg = FALSE;
+                for (;;) {
                     FocusInfo check;
                     GetActiveFocusInfo(&check);
-                    if (check.lang != nextLang) {
+                    if (check.lang == nextLang) {
+                        NotifyShellLanguageChanged(check.hkl);
+                        break;
+                    }
+                    ULONGLONG elapsed = GetTickCount64() - tStart;
+                    if (!retriedFg && elapsed >= FG_RETRY_MS &&
+                        nextHkl && initInfo.fg && initInfo.fg != initTarget) {
                         PostMessageW(initInfo.fg, WM_INPUTLANGCHANGEREQUEST, 0, (LPARAM)nextHkl);
+                        retriedFg = TRUE;
+                    }
+                    if (elapsed >= 60) {
+                        break;
+                    }
+                    if (WaitForSingleObject(g_hWorkEvent, 4) == WAIT_OBJECT_0) {
+                        break;
                     }
                 }
             }
@@ -497,7 +539,8 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
         BOOL isTrackedKey = (vk == VK_LMENU    || vk == VK_LSHIFT   || vk == VK_RSHIFT   ||
                              vk == VK_LCONTROL || vk == VK_RCONTROL ||
                              vk == VK_LWIN     || vk == VK_RWIN     ||
-                             vk == VK_SPACE    || vk == VK_HANGUL   || vk == VK_RMENU);
+                             vk == VK_SPACE    || vk == VK_HANGUL   || vk == VK_RMENU    ||
+                             (g_graveHotkey && vk == VK_OEM_3));
         BOOL stateIdle = (!g_hookState.laltDown && !g_hookState.shiftDown &&
                           !g_hookState.winDown  && !g_hookState.ctrlDown  &&
                           !g_hookState.altGrFresh && !g_hookState.altGrTap);
@@ -526,6 +569,7 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
         ev.osSelfDown      = needSelf              ? ((GetAsyncKeyState((int)vk) & 0x8000) != 0) : FALSE;
         ev.isAltGrCtrl     = isAltGrCtrl;
         ev.ctrlShiftSwitch = (g_ctrlShiftHotkey != 0);
+        ev.graveSwitch     = (g_graveHotkey != 0);
 
         AhHookResult r = AhHook_ProcessKey(&g_hookState, &ev,
                                            g_enabled != 0,
@@ -937,6 +981,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     switch (msg) {
     case WM_APP_RELOAD_CONFIG:
         InterlockedExchange(&g_rightAltSwitch, LoadRightAltSwitchPref() ? 1 : 0);
+        RefreshWindowsHotkeys();
         PostHookReset(FALSE);
         return 0;
 
@@ -945,7 +990,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         return 0;
 
     case WM_SETTINGCHANGE:
-        InterlockedExchange(&g_ctrlShiftHotkey, IsCtrlShiftHotkeyEnabled() ? 1 : 0);
+        RefreshWindowsHotkeys();
         if (lParam && lstrcmpiW((LPCWSTR)lParam, L"ImmersiveColorSet") == 0) {
             LoadTrayIcons();
             UpdateTrayState();
@@ -954,6 +999,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
     case WM_POWERBROADCAST:
         if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
+            RefreshWindowsHotkeys();
             ResetHookState(TRUE);
         }
         return TRUE;
@@ -961,7 +1007,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     case WM_WTSSESSION_CHANGE:
         if (wParam == WTS_SESSION_LOCK || wParam == WTS_SESSION_UNLOCK) {
             if (wParam == WTS_SESSION_UNLOCK) {
-                InterlockedExchange(&g_ctrlShiftHotkey, IsCtrlShiftHotkeyEnabled() ? 1 : 0);
+                RefreshWindowsHotkeys();
             }
             ResetHookState(wParam == WTS_SESSION_UNLOCK);
         }
@@ -1065,9 +1111,18 @@ static int RunDiagnostics(void) {
                 lnkExists ? "present" : "absent", approved ? "YES" : "NO");
     DiagWrite(hOut, line);
 
-    BOOL ctrlShift = IsCtrlShiftHotkeyEnabled();
+    RefreshWindowsHotkeys();
+    BOOL ctrlShift = (g_ctrlShiftHotkey != 0);
+    BOOL grave     = (g_graveHotkey != 0);
+    UINT shellMsg  = RegisterWindowMessageW(L"SHELLHOOK");
     _snprintf_s(line, sizeof(line), _TRUNCATE, "ToggleHotkey : %s\r\n",
-                ctrlShift ? "Ctrl+Shift detected (supported)" : "Left Alt+Shift / Win+Space");
+                (ctrlShift && grave) ? "Ctrl+Shift + Grave(~) detected (supported)" :
+                ctrlShift            ? "Ctrl+Shift detected (supported)" :
+                grave                ? "Grave Accent(~) detected (supported)" :
+                                       "Left Alt+Shift / Win+Space");
+    DiagWrite(hOut, line);
+    _snprintf_s(line, sizeof(line), _TRUNCATE, "ShellHookMsg : 0x%X (HSHELL_LANGUAGE sync %s)\r\n",
+                shellMsg, shellMsg ? "ready" : "unavailable");
     DiagWrite(hOut, line);
 
     HKL list[32];
@@ -1208,8 +1263,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     MigrateLegacyRegistry();
     SyncStartupPathIfNeeded();
     InterlockedExchange(&g_rightAltSwitch, LoadRightAltSwitchPref() ? 1 : 0);
-    InterlockedExchange(&g_ctrlShiftHotkey, IsCtrlShiftHotkeyEnabled() ? 1 : 0);
-    g_msgTaskbar = RegisterWindowMessageW(L"TaskbarCreated");
+    RefreshWindowsHotkeys();
+    g_msgTaskbar   = RegisterWindowMessageW(L"TaskbarCreated");
+    g_msgShellHook = RegisterWindowMessageW(L"SHELLHOOK");
 
     g_hWorkEvent = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (!g_hWorkEvent) {

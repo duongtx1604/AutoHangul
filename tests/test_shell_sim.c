@@ -26,7 +26,7 @@ static HKL volatile  f_hkl;          /* Layout of the focused thread */
 static BOOL volatile f_appliesPost;  /* App applies WM_INPUTLANGCHANGEREQUEST at once */
 static BOOL volatile f_acceptsImm;   /* App honours WM_IME_CONTROL */
 static BOOL volatile f_postDenied;   /* Simulate UIPI ERROR_ACCESS_DENIED on PostMessageW */
-static LONG volatile f_conv, f_posts, f_inputs;
+static LONG volatile f_conv, f_posts, f_inputs, f_shellNotifies;
 static BYTE volatile f_keys[256];
 static BOOL f_addOk, f_modifyOk;     /* Explorer's answers to Shell_NotifyIcon */
 static int  f_adds, f_killTimers;
@@ -43,7 +43,10 @@ static SHORT WINAPI F_GetAsyncKeyState(int vk) { return f_keys[vk] ? SHRT_MIN : 
 static UINT WINAPI F_SendInput(UINT n, LPINPUT in, int cb) { (void)in; (void)cb; InterlockedIncrement(&f_inputs); return n; }
 
 static BOOL WINAPI F_PostMessageW(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
-    (void)wp;
+    if (h == HWND_BROADCAST && msg != 0 && wp == 8 /* HSHELL_LANGUAGE */) {
+        InterlockedIncrement(&f_shellNotifies);
+        return TRUE;
+    }
     if (f_postDenied && msg == WM_INPUTLANGCHANGEREQUEST) {
         SetLastError(ERROR_ACCESS_DENIED);
         return FALSE;
@@ -112,7 +115,8 @@ static LSTATUS WINAPI F_RegQueryValueExW(HKEY k, LPCWSTR v, LPDWORD r, LPDWORD t
 /* --- Helpers --- */
 static void ResetWorld(HKL hkl, LONG conv) {
     f_hkl = hkl; f_conv = conv; f_appliesPost = TRUE; f_acceptsImm = TRUE; f_postDenied = FALSE;
-    f_posts = f_inputs = 0;
+    f_posts = f_inputs = f_shellNotifies = 0;
+    g_msgShellHook = WM_APP + 99;
     for (int i = 0; i < 256; i++) f_keys[i] = 0;
     ZeroMemory(&g_lastSwitch, sizeof(g_lastSwitch));
     g_workFlags = 0; g_raltPresses = 0; g_enabled = 1;
@@ -179,6 +183,19 @@ static void sim_press_before_slow_app_applies_layout(void) {
     TF_ASSERT_EQ(f_posts, 2);
     Sleep(PENDING_SWITCH_MS + 50); /* App ignored the requests: start again from the real layout */
     TF_ASSERT_EQ(SwitchLayoutNonBlocking(1, &info, &next), 0x042A);
+    StopWorker();
+}
+
+static void sim_shell_hook_notified_on_switch(void) {
+    ResetWorld(KOR, 1); StartWorker();
+    SignalWorker(WORK_RALT_SWITCH); /* KOR -> VIE */
+    TF_ASSERT(WaitLong(&f_shellNotifies, 1, 200));
+    TF_ASSERT(f_hkl == VIE);
+    f_conv = 0;
+    SignalWorker(WORK_RALT_SWITCH); /* VIE -> KOR (forces Hangul, then notifies shell) */
+    TF_ASSERT(WaitLong(&f_shellNotifies, 2, 300));
+    TF_ASSERT(f_hkl == KOR);
+    TF_ASSERT_EQ(f_conv, 1);
     StopWorker();
 }
 
@@ -268,6 +285,7 @@ int main(void) {
     TF_RUN(sim_second_switch_right_after_first_is_not_lost);
     TF_RUN(sim_presses_queued_while_busy_are_all_counted);
     TF_RUN(sim_press_before_slow_app_applies_layout);
+    TF_RUN(sim_shell_hook_notified_on_switch);
     TF_RUN(sim_uipi_denied_post_does_not_poison_last_switch);
     TF_RUN(sim_quit_during_monitor_is_immediate);
     TF_RUN(sim_newest_request_wins);

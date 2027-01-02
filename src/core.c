@@ -283,6 +283,15 @@ AhHookResult AhHook_ProcessKey(AhHookState *st,
         return res;
     }
 
+    /* Windows Grave Accent (~) language toggle when enabled and no modifiers are held */
+    if (vk == VK_OEM_3 && ev->graveSwitch &&
+        !st->laltDown && !st->shiftDown && !st->winDown && !st->ctrlDown) {
+        if (ev->isUp) {
+            res.action = AH_ACT_LANG_SWITCH;
+        }
+        return res;
+    }
+
     /* Any other key */
     if (ev->isDown && (st->laltDown || st->shiftDown || st->ctrlDown)) {
         if (st->laltDown || st->shiftDown) {

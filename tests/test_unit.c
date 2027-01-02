@@ -471,6 +471,37 @@ static void test_ctrl_shift_switch_both_orders_and_pollution(void) {
     TF_ASSERT(!st.ctrlDown);
 }
 
+static void test_grave_accent_switch_when_enabled(void) {
+    AhHookState st; AhHook_Reset(&st);
+    AhKeyEvent e; AhHookResult r;
+
+    /* Disabled by default (graveSwitch = FALSE) */
+    e = MakeKey(VK_OEM_3, TRUE, FALSE, FALSE, FALSE, FALSE, 100);
+    TF_ASSERT_EQ(AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE).action, AH_ACT_NONE);
+    e = MakeKey(VK_OEM_3, FALSE, FALSE, FALSE, FALSE, FALSE, 120);
+    TF_ASSERT_EQ(AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE).action, AH_ACT_NONE);
+
+    /* Enabled (graveSwitch = TRUE) with no modifiers -> triggers on release, never swallowed */
+    e = MakeKey(VK_OEM_3, TRUE, FALSE, FALSE, FALSE, FALSE, 200); e.graveSwitch = TRUE;
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_PASS);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+    e = MakeKey(VK_OEM_3, FALSE, FALSE, FALSE, FALSE, FALSE, 220); e.graveSwitch = TRUE;
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_PASS);
+    TF_ASSERT_EQ(r.action, AH_ACT_LANG_SWITCH);
+
+    /* Shift+~ or Ctrl+` must NOT trigger language switch */
+    e = MakeKey(VK_LSHIFT, TRUE, FALSE, TRUE, FALSE, FALSE, 300); e.graveSwitch = TRUE;
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey(VK_OEM_3, TRUE, FALSE, TRUE, FALSE, FALSE, 310); e.graveSwitch = TRUE;
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey(VK_OEM_3, FALSE, FALSE, TRUE, FALSE, FALSE, 320); e.graveSwitch = TRUE;
+    TF_ASSERT_EQ(AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE).action, AH_ACT_NONE);
+    e = MakeKey(VK_LSHIFT, FALSE, FALSE, FALSE, FALSE, FALSE, 330); e.graveSwitch = TRUE;
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+}
+
 static void test_cli_parser_all_flags(void) {
     const wchar_t *a0[] = { L"AutoHangul.exe" };
     const wchar_t *a1[] = { L"AutoHangul.exe", L"--stop" };
@@ -529,6 +560,7 @@ int main(void) {
     TF_RUN(test_ime_switches_away_to_vietnamese_stops);
     TF_RUN(test_layout_cycling_2_and_3_languages);
     TF_RUN(test_ctrl_shift_switch_both_orders_and_pollution);
+    TF_RUN(test_grave_accent_switch_when_enabled);
     TF_RUN(test_cli_parser_all_flags);
     TF_RUN(test_path_helpers);
     return TfSummary("UNIT TESTS");
