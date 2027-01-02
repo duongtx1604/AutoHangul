@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <imm.h>
 #include <stdio.h>
+#include "e2e_guard.h"
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "imm32.lib")
@@ -31,7 +32,10 @@ static void PressRightAlt(void) {
     SendKey(VK_HANGUL, 0x38, KEYEVENTF_EXTENDEDKEY);
 }
 
+static HWND g_target = NULL;
+
 static void TypeAndRead(const char *keys, wchar_t *outBuf, int cap) {
+    RequireForeground(g_target, L"IME_TEST_PAGE");
     INPUT ctrlA[4] = {0};
     ctrlA[0].type = INPUT_KEYBOARD; ctrlA[0].ki.wVk = VK_CONTROL; ctrlA[0].ki.wScan = 0x1D;
     ctrlA[1].type = INPUT_KEYBOARD; ctrlA[1].ki.wVk = 'A';        ctrlA[1].ki.wScan = 0x1E;
@@ -64,6 +68,28 @@ static void TypeAndRead(const char *keys, wchar_t *outBuf, int cap) {
         }
         CloseClipboard();
     }
+}
+
+/* The suite reads results through the clipboard; put the user's text back afterwards */
+static wchar_t *g_savedClip = NULL;
+static void SaveClipboardText(void) {
+    if (!OpenClipboard(NULL)) return;
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    const wchar_t *p = h ? (const wchar_t *)GlobalLock(h) : NULL;
+    if (p) { g_savedClip = _wcsdup(p); GlobalUnlock(h); }
+    CloseClipboard();
+}
+static void RestoreClipboardText(void) {
+    if (!g_savedClip || !OpenClipboard(NULL)) return;
+    SIZE_T bytes = (wcslen(g_savedClip) + 1) * sizeof(wchar_t);
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (mem) {
+        void *dst = GlobalLock(mem);
+        if (dst) { memcpy(dst, g_savedClip, bytes); GlobalUnlock(mem); }
+        EmptyClipboard();
+        if (!SetClipboardData(CF_UNICODETEXT, mem)) GlobalFree(mem);
+    }
+    CloseClipboard();
 }
 
 static int IsHangul(const wchar_t *s) {
@@ -120,8 +146,11 @@ int main(void) {
         if (wcsstr(title, L"IME_TEST_PAGE")) { target = fg; break; }
         Sleep(100);
     }
-    if (!target) { printf("Edge test window not found!\n"); return 1; }
+    if (!target) { printf("Browser window with tests/ime_test_page.html not found!\n"); return 1; }
+    g_target = target;
     Sleep(350);
+    SaveClipboardText();
+    atexit(RestoreClipboardText); /* also runs when a lost focus aborts the suite */
 
     RECT r; GetWindowRect(target, &r);
     SetCursorPos((r.left + r.right) / 2, (r.top + r.bottom) / 2);

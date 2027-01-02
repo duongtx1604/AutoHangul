@@ -37,10 +37,24 @@
 #define WM_APP_TRAY           (WM_APP + 1)
 #define WM_APP_QUIT_SIGNAL    (WM_APP + 2)
 #define WM_APP_RELOAD_CONFIG  (WM_APP + 3)
+#define WM_HOOK_RESET         (WM_APP + 4) /* Posted to the hook thread; wParam = reinstall hook */
 
 #define TIMER_TRAY_RETRY      1
 #define TRAY_RETRY_MS         1000
 #define TRAY_RETRY_MAX        30
+#define PENDING_SWITCH_MS     200  /* How long an app may take to apply a requested layout */
+
+#define EXIT_STARTUP_BLOCKED  3    /* --install-startup: shortcut created but disabled in Task Manager */
+
+/*
+ * Identity of this instance. Automated tests build with AH_TEST_INSTANCE so they never
+ * touch the user's running AutoHangul, Startup shortcut, INI file or registry leftovers.
+ */
+#ifdef AH_TEST_INSTANCE
+#define AH_APP_ID             L"AutoHangulTest"
+#else
+#define AH_APP_ID             L"AutoHangul"
+#endif
 
 /* Lock-free work flags passed from Hook Thread -> Dedicated Worker Thread */
 #define WORK_LANG_SWITCH      0x0001L
@@ -55,14 +69,20 @@
 #define ID_MENU_STARTUP       2003
 #define ID_MENU_EXIT          2004
 
-static const wchar_t CLASS_NAME[]          = L"AutoHangulHiddenWnd";
-static const wchar_t MUTEX_NAME[]          = L"Local\\AutoHangulSingleInstance";
+static const wchar_t CLASS_NAME[]          = AH_APP_ID L"HiddenWnd";
+static const wchar_t MUTEX_NAME[]          = L"Local\\" AH_APP_ID L"SingleInstance";
 static const wchar_t THEME_KEY_PATH[]      = L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
 static const wchar_t STARTUP_APPR_KEY[]    = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\StartupFolder";
-static const wchar_t STARTUP_LNK_NAME[]    = L"AutoHangul.lnk";
-static const wchar_t INI_FILE_NAME[]       = L"AutoHangul.ini";
+static const wchar_t STARTUP_LNK_NAME[]    = AH_APP_ID L".lnk";
+static const wchar_t INI_FILE_NAME[]       = AH_APP_ID L".ini";
 static const wchar_t INI_SECTION[]         = L"Settings";
 static const wchar_t INI_KEY_RALT_SWITCH[] = L"RightAltSwitchLang";
+
+/* Written by v1.0 - v1.2 only; current versions just clean these up (see MigrateLegacyRegistry) */
+static const wchar_t LEGACY_RUN_KEY[]      = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+static const wchar_t LEGACY_RUN_APPR_KEY[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
+static const wchar_t LEGACY_CONFIG_KEY[]   = L"Software\\" AH_APP_ID;
+static const wchar_t LEGACY_RUN_VALUE[]    = AH_APP_ID;
 
 static HINSTANCE       g_hInst            = NULL;
 static HWND            g_hwnd             = NULL;
@@ -74,15 +94,21 @@ static HICON           g_iconActive       = NULL;
 static HICON           g_iconPaused       = NULL;
 static NOTIFYICONDATAW g_nid              = {0};
 
-/* Shared lock-free state between Hook Thread (Thread 1) and Worker Thread (Thread 2) */
+/*
+ * Threads: UI (tray, settings, shortcut and INI I/O), Hook (keyboard hook only, never blocks)
+ * and Worker (cross-process IME/layout calls). Shared lock-free state:
+ */
 static volatile LONG   g_enabled          = 1;
 static volatile LONG   g_rightAltSwitch   = 0; /* Off by default */
 static volatile LONG   g_workFlags        = 0;
+static volatile LONG   g_raltPresses      = 0; /* Right Alt presses not yet handled by the worker */
 static volatile LONG   g_workerMonitoring = 0;
 static HANDLE          g_hWorkEvent       = NULL;
 static HANDLE          g_hWorkerThread    = NULL;
+static HANDLE          g_hHookThread      = NULL;
+static DWORD           g_hookThreadId     = 0;
 
-/* Hook-thread-only state (NEVER touched from Worker Thread) */
+/* Hook-thread-only state (other threads post WM_HOOK_RESET instead of touching it) */
 static AhHookState     g_hookState        = {0};
 
 typedef struct {
@@ -93,14 +119,28 @@ typedef struct {
 } FocusInfo;
 
 static __forceinline void SignalWorker(LONG flag) {
+    /* The most recent request wins: a cancel drops queued switches, a new switch drops a stale cancel */
+    if (flag == WORK_CANCEL) {
+        InterlockedAnd(&g_workFlags, ~(WORK_LANG_SWITCH | WORK_RALT_SWITCH | WORK_KEY_TYPED));
+        InterlockedExchange(&g_raltPresses, 0);
+    } else if (flag == WORK_RALT_SWITCH || flag == WORK_LANG_SWITCH) {
+        InterlockedAnd(&g_workFlags, ~WORK_CANCEL);
+        if (flag == WORK_RALT_SWITCH) InterlockedIncrement(&g_raltPresses);
+    }
     InterlockedOr(&g_workFlags, flag);
     if (g_hWorkEvent) {
         SetEvent(g_hWorkEvent);
     }
 }
 
-static void ResetHookState(void) {
-    AhHook_Reset(&g_hookState);
+static void PostHookReset(BOOL reinstall) {
+    if (g_hookThreadId) {
+        PostThreadMessageW(g_hookThreadId, WM_HOOK_RESET, (WPARAM)reinstall, 0);
+    }
+}
+
+static void ResetHookState(BOOL reinstall) {
+    PostHookReset(reinstall);
     SignalWorker(WORK_CANCEL);
 }
 
@@ -202,13 +242,26 @@ static void SendHangulKey(HKL hkl) {
     SendInput(2, inputs, sizeof(INPUT));
 }
 
+/* Any held modifier would turn an injected VK_HANGUL into a shortcut (Win+Hangul, Ctrl+Hangul...) */
 static BOOL AreSwitchModifiersDown(void) {
-    return ((GetAsyncKeyState(VK_LMENU)  & 0x8000) != 0) ||
-           ((GetAsyncKeyState(VK_LSHIFT) & 0x8000) != 0) ||
-           ((GetAsyncKeyState(VK_RSHIFT) & 0x8000) != 0);
+    static const int keys[] = { VK_LMENU, VK_RMENU, VK_LSHIFT, VK_RSHIFT,
+                                VK_LCONTROL, VK_RCONTROL, VK_LWIN, VK_RWIN };
+    for (int i = 0; i < (int)ARRAYSIZE(keys); i++) {
+        if (GetAsyncKeyState(keys[i]) & 0x8000) return TRUE;
+    }
+    return FALSE;
 }
 
-static LANGID SwitchToNextLayoutNonBlocking(FocusInfo *outInitialInfo, HKL *outNextHkl) {
+/* Last layout request (worker thread only), so presses made before a slow app applies it still count */
+typedef struct {
+    HWND      target;
+    HKL       fromHkl;
+    HKL       toHkl;
+    ULONGLONG atMs;
+} LastSwitch;
+static LastSwitch g_lastSwitch = {0};
+
+static LANGID SwitchLayoutNonBlocking(LONG presses, FocusInfo *outInitialInfo, HKL *outNextHkl) {
     FocusInfo info;
     GetActiveFocusInfo(&info);
     if (outInitialInfo) *outInitialInfo = info;
@@ -219,14 +272,29 @@ static LANGID SwitchToNextLayoutNonBlocking(FocusInfo *outInitialInfo, HKL *outN
 
     HKL list[32];
     int count = GetKeyboardLayoutList(ARRAYSIZE(list), list);
-    AhLayoutChoice choice = AhLayout_SelectNext(list, count, info.hkl, info.lang);
+    HKL    baseHkl  = info.hkl;
+    LANGID baseLang = info.lang;
+    BOOL pending = g_lastSwitch.toHkl && g_lastSwitch.target == target &&
+                   g_lastSwitch.fromHkl == info.hkl &&
+                   GetTickCount64() - g_lastSwitch.atMs < PENDING_SWITCH_MS;
+    if (pending) {
+        baseHkl  = g_lastSwitch.toHkl;
+        baseLang = (LANGID)LOWORD((ULONG_PTR)baseHkl);
+    }
+    AhLayoutChoice choice = AhLayout_SelectNth(list, count, baseHkl, baseLang, (int)presses);
     if (!choice.found) {
         PostMessageW(target, WM_INPUTLANGCHANGEREQUEST, INPUTLANGCHANGE_FORWARD, 0);
         return AH_LANG_KOREAN;
     }
 
     if (outNextHkl) *outNextHkl = choice.nextHkl;
-    PostMessageW(target, WM_INPUTLANGCHANGEREQUEST, 0, (LPARAM)choice.nextHkl);
+    if (pending || choice.nextHkl != info.hkl) { /* An even number of queued presses cancels out */
+        PostMessageW(target, WM_INPUTLANGCHANGEREQUEST, 0, (LPARAM)choice.nextHkl);
+        g_lastSwitch.target  = target;
+        g_lastSwitch.fromHkl = info.hkl;
+        g_lastSwitch.toHkl   = choice.nextHkl;
+        g_lastSwitch.atMs    = GetTickCount64();
+    }
     return choice.nextLang;
 }
 
@@ -254,7 +322,6 @@ static void RunHangulMonitor(BOOL requireSawChange, HKL retryFgHkl, HWND retryFg
         }
         if (pending & (WORK_RALT_SWITCH | WORK_LANG_SWITCH)) {
             InterlockedOr(&g_workFlags, pending & (WORK_RALT_SWITCH | WORK_LANG_SWITCH));
-            SetEvent(g_hWorkEvent);
             break;
         }
 
@@ -312,9 +379,15 @@ static void RunHangulMonitor(BOOL requireSawChange, HKL retryFgHkl, HWND retryFg
 static DWORD WINAPI WorkerThreadProc(LPVOID param) {
     (void)param;
     for (;;) {
-        WaitForSingleObject(g_hWorkEvent, INFINITE);
-
+        /*
+         * Always drain the flags BEFORE sleeping. The waits inside the handlers below may have
+         * consumed the auto-reset event while its flag is still pending.
+         */
         LONG flags = InterlockedExchange(&g_workFlags, 0);
+        if (flags == 0) {
+            WaitForSingleObject(g_hWorkEvent, INFINITE);
+            continue;
+        }
         if (flags & WORK_QUIT) {
             break;
         }
@@ -326,9 +399,12 @@ static DWORD WINAPI WorkerThreadProc(LPVOID param) {
         }
 
         if (flags & WORK_RALT_SWITCH) {
+            LONG presses = InterlockedExchange(&g_raltPresses, 0);
+            if (presses <= 0) continue;
+
             FocusInfo initInfo;
             HKL nextHkl = NULL;
-            LANGID nextLang = SwitchToNextLayoutNonBlocking(&initInfo, &nextHkl);
+            LANGID nextLang = SwitchLayoutNonBlocking(presses, &initInfo, &nextHkl);
             HWND initTarget = initInfo.focus ? initInfo.focus : initInfo.fg;
 
             if (nextLang == AH_LANG_KOREAN) {
@@ -350,8 +426,11 @@ static DWORD WINAPI WorkerThreadProc(LPVOID param) {
 }
 
 /* ============================================================================
- * Ultra-Fast Low-Level Keyboard Hook (Thread 1 ONLY -- ZERO blocking calls!)
+ * Ultra-Fast Low-Level Keyboard Hook (dedicated thread -- ZERO blocking calls!)
  * ============================================================================ */
+
+/* Scan code Windows reports for the fake Left Ctrl it inserts before AltGr */
+#define SC_ALTGR_FAKE_LCTRL   0x21D
 
 static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
     if (nCode == HC_ACTION && g_enabled) {
@@ -369,6 +448,8 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
                                 ((GetAsyncKeyState(VK_RWIN)    & 0x8000) != 0);
         ev.osCtrlDown         = ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0);
         ev.timeMs             = kb->time;
+        ev.osSelfDown         = ((GetAsyncKeyState((int)kb->vkCode) & 0x8000) != 0);
+        ev.isAltGrCtrl        = (kb->vkCode == VK_LCONTROL && kb->scanCode == SC_ALTGR_FAKE_LCTRL);
 
         AhHookResult r = AhHook_ProcessKey(&g_hookState, &ev,
                                            g_enabled != 0,
@@ -385,6 +466,67 @@ static LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lP
         }
     }
     return CallNextHookEx(g_kbHook, nCode, wParam, lParam);
+}
+
+/*
+ * Owns the hook and does nothing else, so slow tray, disk or shell calls on the UI thread can
+ * never delay keystrokes or make Windows drop the hook for exceeding LowLevelHooksTimeout.
+ */
+static DWORD WINAPI HookThreadProc(LPVOID param) {
+    HANDLE hReady = (HANDLE)param;
+    MSG msg;
+    PeekMessageW(&msg, NULL, WM_USER, WM_USER, PM_NOREMOVE); /* Create the message queue */
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+
+    g_kbHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, g_hInst, 0);
+    BOOL ok = (g_kbHook != NULL);
+    SetEvent(hReady); /* hReady may be closed by the UI thread from here on */
+    if (!ok) return 1;
+
+    while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        if (msg.hwnd == NULL && msg.message == WM_HOOK_RESET) {
+            AhHook_Reset(&g_hookState);
+            if (msg.wParam) {
+                /* Windows gives no notice when it drops a hook; renew it after sleep or unlock */
+                HHOOK renewed = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, g_hInst, 0);
+                if (renewed) {
+                    UnhookWindowsHookEx(g_kbHook);
+                    g_kbHook = renewed;
+                }
+            }
+            continue;
+        }
+        DispatchMessageW(&msg);
+    }
+    UnhookWindowsHookEx(g_kbHook);
+    g_kbHook = NULL;
+    return 0;
+}
+
+static BOOL StartHookThread(void) {
+    HANDLE hReady = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (!hReady) return FALSE;
+    g_hHookThread = CreateThread(NULL, 0, HookThreadProc, hReady, 0, &g_hookThreadId);
+    if (g_hHookThread) {
+        WaitForSingleObject(hReady, INFINITE);
+    }
+    CloseHandle(hReady);
+    return g_hHookThread != NULL && g_kbHook != NULL;
+}
+
+static void StopThreads(void) {
+    if (g_hHookThread) {
+        PostThreadMessageW(g_hookThreadId, WM_QUIT, 0, 0);
+        WaitForSingleObject(g_hHookThread, 1000);
+        CloseHandle(g_hHookThread);
+        g_hHookThread = NULL;
+    }
+    if (g_hWorkerThread) {
+        SignalWorker(WORK_QUIT);
+        WaitForSingleObject(g_hWorkerThread, 1000);
+        CloseHandle(g_hWorkerThread);
+        g_hWorkerThread = NULL;
+    }
 }
 
 /* ============================================================================
@@ -435,14 +577,14 @@ static BOOL GetStartupShortcutPath(wchar_t *outBuf, DWORD cap) {
     return TRUE;
 }
 
-static BOOL IsStartupApprovedInTaskManager(void) {
+static BOOL IsApprovedByTaskManager(const wchar_t *approvedKey, const wchar_t *valueName) {
     HKEY hKey = NULL;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, STARTUP_APPR_KEY, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, approvedKey, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
         return TRUE;
     }
     BYTE data[32];
     DWORD type = 0, size = sizeof(data);
-    LONG rc = RegQueryValueExW(hKey, STARTUP_LNK_NAME, NULL, &type, data, &size);
+    LONG rc = RegQueryValueExW(hKey, valueName, NULL, &type, data, &size);
     RegCloseKey(hKey);
 
     if (rc != ERROR_SUCCESS || type != REG_BINARY || size < 1) {
@@ -451,15 +593,18 @@ static BOOL IsStartupApprovedInTaskManager(void) {
     return ((data[0] & 0x01) == 0);
 }
 
-static BOOL IsStartupEnabled(void) {
+static BOOL IsStartupApprovedInTaskManager(void) {
+    return IsApprovedByTaskManager(STARTUP_APPR_KEY, STARTUP_LNK_NAME);
+}
+
+static BOOL StartupShortcutExists(void) {
     wchar_t lnkPath[MAX_PATH];
-    if (!GetStartupShortcutPath(lnkPath, ARRAYSIZE(lnkPath))) {
-        return FALSE;
-    }
-    if (GetFileAttributesW(lnkPath) == INVALID_FILE_ATTRIBUTES) {
-        return FALSE;
-    }
-    return IsStartupApprovedInTaskManager();
+    return GetStartupShortcutPath(lnkPath, ARRAYSIZE(lnkPath)) &&
+           GetFileAttributesW(lnkPath) != INVALID_FILE_ATTRIBUTES;
+}
+
+static BOOL IsStartupEnabled(void) {
+    return StartupShortcutExists() && IsStartupApprovedInTaskManager();
 }
 
 static BOOL SetStartupEnabled(BOOL enable) {
@@ -512,7 +657,8 @@ static void SyncStartupPathIfNeeded(void) {
     if (!IsStartupApprovedInTaskManager()) return;
 
     wchar_t selfPath[MAX_PATH];
-    if (GetModuleFileNameW(NULL, selfPath, ARRAYSIZE(selfPath)) == 0) return;
+    DWORD selfLen = GetModuleFileNameW(NULL, selfPath, ARRAYSIZE(selfPath));
+    if (selfLen == 0 || selfLen >= ARRAYSIZE(selfPath)) return;
 
     HRESULT hrInit = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     BOOL needUninit = SUCCEEDED(hrInit);
@@ -534,9 +680,39 @@ static void SyncStartupPathIfNeeded(void) {
     if (needUninit) CoUninitialize();
 
     if (targetPath[0] != L'\0' &&
-        lstrcmpiW(targetPath, selfPath) != 0 &&
+        CompareStringOrdinal(targetPath, -1, selfPath, -1, TRUE) != CSTR_EQUAL &&
         GetFileAttributesW(targetPath) == INVALID_FILE_ATTRIBUTES) {
         SetStartupEnabled(TRUE);
+    }
+}
+
+/*
+ * v1.0 - v1.2 stored autostart and the Right Alt option in the registry. Move them to the
+ * Startup shortcut / INI file and delete them, otherwise the old Run entry keeps starting
+ * AutoHangul even when "Start with Windows" is off. Nothing is ever written to the registry.
+ */
+static void MigrateLegacyRegistry(void) {
+    DWORD size = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, LEGACY_RUN_KEY, LEGACY_RUN_VALUE,
+                     RRF_RT_REG_SZ, NULL, NULL, &size) == ERROR_SUCCESS) {
+        BOOL wanted = IsApprovedByTaskManager(LEGACY_RUN_APPR_KEY, LEGACY_RUN_VALUE);
+        if (!wanted || StartupShortcutExists() || SetStartupEnabled(TRUE)) {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, LEGACY_RUN_KEY, LEGACY_RUN_VALUE);
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, LEGACY_RUN_APPR_KEY, LEGACY_RUN_VALUE);
+        }
+    }
+
+    DWORD ralt = 0;
+    size = sizeof(ralt);
+    if (RegGetValueW(HKEY_CURRENT_USER, LEGACY_CONFIG_KEY, INI_KEY_RALT_SWITCH,
+                     RRF_RT_REG_DWORD, NULL, &ralt, &size) == ERROR_SUCCESS) {
+        wchar_t iniPath[MAX_PATH];
+        BOOL haveIni = GetIniPath(iniPath, ARRAYSIZE(iniPath)) &&
+                       GetFileAttributesW(iniPath) != INVALID_FILE_ATTRIBUTES;
+        if (haveIni || SaveRightAltSwitchPref(ralt != 0)) {
+            RegDeleteKeyValueW(HKEY_CURRENT_USER, LEGACY_CONFIG_KEY, INI_KEY_RALT_SWITCH);
+            RegDeleteKeyW(HKEY_CURRENT_USER, LEGACY_CONFIG_KEY);
+        }
     }
 }
 
@@ -555,14 +731,18 @@ static BOOL IsSystemUsingLightTaskbar(void) {
     return (rc == ERROR_SUCCESS && type == REG_DWORD && val != 0);
 }
 
+static void DestroyTrayIcons(void) {
+    if (g_iconActive) { DestroyIcon(g_iconActive); g_iconActive = NULL; }
+    if (g_iconPaused) { DestroyIcon(g_iconPaused); g_iconPaused = NULL; }
+}
+
 static void LoadTrayIcons(void) {
     int cx = GetSystemMetrics(SM_CXSMICON);
     int cy = GetSystemMetrics(SM_CYSMICON);
     if (cx <= 0) cx = 16;
     if (cy <= 0) cy = 16;
 
-    if (g_iconActive) { DestroyIcon(g_iconActive); g_iconActive = NULL; }
-    if (g_iconPaused) { DestroyIcon(g_iconPaused); g_iconPaused = NULL; }
+    DestroyTrayIcons();
 
     BOOL lightTaskbar = IsSystemUsingLightTaskbar();
     WORD activeId = lightTaskbar ? IDI_APP_ACTIVE_DARK : IDI_APP_ACTIVE_WHITE;
@@ -572,8 +752,9 @@ static void LoadTrayIcons(void) {
                                      IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR);
     g_iconPaused = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(pausedId),
                                      IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR);
-    if (!g_iconActive) g_iconActive = LoadIconW(NULL, IDI_APPLICATION);
-    if (!g_iconPaused) g_iconPaused = g_iconActive;
+    /* Fallbacks are copies, so each handle is owned and destroyed exactly once */
+    if (!g_iconActive) g_iconActive = CopyIcon(LoadIconW(NULL, IDI_APPLICATION));
+    if (!g_iconPaused && g_iconActive) g_iconPaused = CopyIcon(g_iconActive);
 }
 
 static void AddOrRefreshTrayIcon(HWND hwnd) {
@@ -588,13 +769,17 @@ static void AddOrRefreshTrayIcon(HWND hwnd) {
               g_enabled ? L"AutoHangul: Active (Always Hangul)" : L"AutoHangul: Paused",
               ARRAYSIZE(g_nid.szTip));
 
-    if (Shell_NotifyIconW(NIM_ADD, &g_nid)) {
+    /* NIM_ADD can time out at logon although the icon was added; NIM_MODIFY tells the two apart */
+    if (Shell_NotifyIconW(NIM_ADD, &g_nid) || Shell_NotifyIconW(NIM_MODIFY, &g_nid)) {
         g_trayAdded = TRUE;
         g_trayRetries = 0;
         KillTimer(hwnd, TIMER_TRAY_RETRY);
     } else if (!g_trayAdded && g_trayRetries < TRAY_RETRY_MAX) {
         g_trayRetries++;
         SetTimer(hwnd, TIMER_TRAY_RETRY, TRAY_RETRY_MS, NULL);
+    } else {
+        /* Give up; the TaskbarCreated broadcast starts over when Explorer comes back */
+        KillTimer(hwnd, TIMER_TRAY_RETRY);
     }
 }
 
@@ -606,6 +791,37 @@ static void UpdateTrayState(void) {
               g_enabled ? L"AutoHangul: Active (Always Hangul)" : L"AutoHangul: Paused",
               ARRAYSIZE(g_nid.szTip));
     Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+}
+
+static void ShowTrayNotice(const wchar_t *text) {
+    if (!g_trayAdded) return;
+    NOTIFYICONDATAW nid = g_nid;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_WARNING;
+    lstrcpynW(nid.szInfoTitle, L"AutoHangul", ARRAYSIZE(nid.szInfoTitle));
+    lstrcpynW(nid.szInfo, text, ARRAYSIZE(nid.szInfo));
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+static void ToggleEnabled(void) {
+    LONG nextVal = g_enabled ? 0 : 1;
+    InterlockedExchange(&g_enabled, nextVal);
+    if (!nextVal) ResetHookState(FALSE);
+    UpdateTrayState();
+}
+
+static void ToggleStartup(HWND hwnd) {
+    if (IsStartupEnabled()) {
+        if (!SetStartupEnabled(FALSE)) {
+            ShowTrayNotice(L"Could not remove the shortcut from the Startup folder.");
+        }
+    } else if (!SetStartupEnabled(TRUE)) {
+        ShowTrayNotice(L"Could not create the shortcut in the Startup folder.");
+    } else if (!IsStartupApprovedInTaskManager()) {
+        /* Only the user can undo this: the switch is stored in the registry by Windows */
+        ShowTrayNotice(L"Windows is blocking AutoHangul at startup. Turn it on in Settings > Apps > Startup.");
+        ShellExecuteW(hwnd, L"open", L"ms-settings:startupapps", NULL, NULL, SW_SHOWNORMAL);
+    }
 }
 
 static void ShowTrayMenu(HWND hwnd) {
@@ -620,8 +836,10 @@ static void ShowTrayMenu(HWND hwnd) {
     AppendMenuW(hMenu, MF_STRING | (g_rightAltSwitch ? MF_CHECKED : MF_UNCHECKED),
                 ID_MENU_RALT_SWITCH, L"Right Alt switches language");
     AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
+    BOOL startupBlocked = StartupShortcutExists() && !IsStartupApprovedInTaskManager();
     AppendMenuW(hMenu, MF_STRING | (IsStartupEnabled() ? MF_CHECKED : MF_UNCHECKED),
-                ID_MENU_STARTUP, L"Start with Windows");
+                ID_MENU_STARTUP, startupBlocked ? L"Start with Windows (blocked in Task Manager)"
+                                                : L"Start with Windows");
     AppendMenuW(hMenu, MF_SEPARATOR, 0, NULL);
     AppendMenuW(hMenu, MF_STRING, ID_MENU_EXIT, L"Exit");
 
@@ -643,7 +861,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
     switch (msg) {
     case WM_APP_RELOAD_CONFIG:
         InterlockedExchange(&g_rightAltSwitch, LoadRightAltSwitchPref() ? 1 : 0);
-        g_hookState.raltSwallowing = FALSE;
+        PostHookReset(FALSE);
         return 0;
 
     case WM_APP_QUIT_SIGNAL:
@@ -659,13 +877,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
 
     case WM_POWERBROADCAST:
         if (wParam == PBT_APMRESUMEAUTOMATIC || wParam == PBT_APMRESUMESUSPEND) {
-            ResetHookState();
+            ResetHookState(TRUE);
         }
         return TRUE;
 
     case WM_WTSSESSION_CHANGE:
         if (wParam == WTS_SESSION_LOCK || wParam == WTS_SESSION_UNLOCK) {
-            ResetHookState();
+            ResetHookState(wParam == WTS_SESSION_UNLOCK);
         }
         return 0;
 
@@ -680,31 +898,27 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         if (lParam == WM_RBUTTONUP || lParam == WM_CONTEXTMENU) {
             ShowTrayMenu(hwnd);
         } else if (lParam == WM_LBUTTONDBLCLK) {
-            LONG nextVal = g_enabled ? 0 : 1;
-            InterlockedExchange(&g_enabled, nextVal);
-            if (!nextVal) ResetHookState();
-            UpdateTrayState();
+            ToggleEnabled();
         }
         return 0;
 
     case WM_COMMAND:
         switch (LOWORD(wParam)) {
-        case ID_MENU_ENABLE: {
-            LONG nextVal = g_enabled ? 0 : 1;
-            InterlockedExchange(&g_enabled, nextVal);
-            if (!nextVal) ResetHookState();
-            UpdateTrayState();
+        case ID_MENU_ENABLE:
+            ToggleEnabled();
             break;
-        }
         case ID_MENU_RALT_SWITCH: {
             LONG nextVal = g_rightAltSwitch ? 0 : 1;
             InterlockedExchange(&g_rightAltSwitch, nextVal);
-            g_hookState.raltSwallowing = FALSE;
-            SaveRightAltSwitchPref(nextVal != 0);
+            PostHookReset(FALSE);
+            if (!SaveRightAltSwitchPref(nextVal != 0)) {
+                ShowTrayNotice(L"Could not save this setting next to AutoHangul.exe (read-only folder?). "
+                               L"It will be lost when AutoHangul exits.");
+            }
             break;
         }
         case ID_MENU_STARTUP:
-            SetStartupEnabled(!IsStartupEnabled());
+            ToggleStartup(hwnd);
             break;
         case ID_MENU_EXIT:
             DestroyWindow(hwnd);
@@ -713,15 +927,14 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         return 0;
 
     case WM_DESTROY:
-        ResetHookState();
+        ResetHookState(FALSE);
         KillTimer(hwnd, TIMER_TRAY_RETRY);
         WTSUnRegisterSessionNotification(hwnd);
         if (g_trayAdded) {
             Shell_NotifyIconW(NIM_DELETE, &g_nid);
             g_trayAdded = FALSE;
         }
-        if (g_iconActive) { DestroyIcon(g_iconActive); g_iconActive = NULL; }
-        if (g_iconPaused && g_iconPaused != g_iconActive) { DestroyIcon(g_iconPaused); g_iconPaused = NULL; }
+        DestroyTrayIcons();
         PostQuitMessage(0);
         return 0;
     }
@@ -750,7 +963,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
             return FindWindowW(CLASS_NAME, NULL) ? 0 : 1;
         }
         if (cmd == AH_CLI_INSTALL_STARTUP) {
-            return SetStartupEnabled(TRUE) ? 0 : 1;
+            if (!SetStartupEnabled(TRUE)) return 1;
+            return IsStartupApprovedInTaskManager() ? 0 : EXIT_STARTUP_BLOCKED;
         }
         if (cmd == AH_CLI_REMOVE_STARTUP) {
             return SetStartupEnabled(FALSE) ? 0 : 1;
@@ -780,6 +994,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
         return 0;
     }
 
+    MigrateLegacyRegistry();
     SyncStartupPathIfNeeded();
     InterlockedExchange(&g_rightAltSwitch, LoadRightAltSwitchPref() ? 1 : 0);
     g_msgTaskbar = RegisterWindowMessageW(L"TaskbarCreated");
@@ -806,9 +1021,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     wc.hIcon = LoadIconW(hInstance, MAKEINTRESOURCEW(IDI_APP_ACTIVE_WHITE));
     wc.lpszClassName = CLASS_NAME;
     if (!RegisterClassExW(&wc)) {
-        SignalWorker(WORK_QUIT);
-        WaitForSingleObject(g_hWorkerThread, 1000);
-        CloseHandle(g_hWorkerThread);
+        StopThreads();
         CloseHandle(g_hWorkEvent);
         CloseHandle(hMutex);
         return 1;
@@ -817,9 +1030,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     g_hwnd = CreateWindowExW(0, CLASS_NAME, L"AutoHangul", WS_OVERLAPPED,
                              0, 0, 0, 0, NULL, NULL, hInstance, NULL);
     if (!g_hwnd) {
-        SignalWorker(WORK_QUIT);
-        WaitForSingleObject(g_hWorkerThread, 1000);
-        CloseHandle(g_hWorkerThread);
+        StopThreads();
         CloseHandle(g_hWorkEvent);
         CloseHandle(hMutex);
         return 1;
@@ -829,12 +1040,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
     LoadTrayIcons();
     AddOrRefreshTrayIcon(g_hwnd);
 
-    g_kbHook = SetWindowsHookExW(WH_KEYBOARD_LL, LowLevelKeyboardProc, hInstance, 0);
-    if (!g_kbHook) {
+    if (!StartHookThread()) {
         DestroyWindow(g_hwnd);
-        SignalWorker(WORK_QUIT);
-        WaitForSingleObject(g_hWorkerThread, 1000);
-        CloseHandle(g_hWorkerThread);
+        StopThreads();
         CloseHandle(g_hWorkEvent);
         CloseHandle(hMutex);
         return 1;
@@ -848,10 +1056,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR lpCmdLin
         DispatchMessageW(&msg);
     }
 
-    UnhookWindowsHookEx(g_kbHook);
-    SignalWorker(WORK_QUIT);
-    WaitForSingleObject(g_hWorkerThread, 1000);
-    CloseHandle(g_hWorkerThread);
+    StopThreads();
     CloseHandle(g_hWorkEvent);
     CloseHandle(hMutex);
     return 0;

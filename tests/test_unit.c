@@ -84,6 +84,86 @@ static void test_win_space_triggers(void) {
     TF_ASSERT_EQ(r.action, AH_ACT_LANG_SWITCH);
 }
 
+static void test_win_space_win_released_first(void) {
+    AhHookState st; AhHook_Reset(&st);
+    AhKeyEvent e; AhHookResult r;
+
+    e = MakeKey(VK_LWIN, TRUE, FALSE, FALSE, FALSE, FALSE, 0);
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey(VK_SPACE, TRUE, FALSE, FALSE, TRUE, FALSE, 50);
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey(VK_LWIN, FALSE, FALSE, FALSE, TRUE, FALSE, 80);
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.action, AH_ACT_LANG_SWITCH);
+    e = MakeKey(VK_SPACE, FALSE, FALSE, FALSE, FALSE, FALSE, 100);
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+
+    /* Win used without Space must not trigger anything */
+    e = MakeKey(VK_LWIN, TRUE, FALSE, FALSE, FALSE, FALSE, 200);
+    AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    e = MakeKey(VK_LWIN, FALSE, FALSE, FALSE, TRUE, FALSE, 250);
+    r = AhHook_ProcessKey(&st, &e, TRUE, FALSE, FALSE);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+}
+
+static void test_ralt_passed_press_is_never_half_swallowed(void) {
+    AhHookState st; AhHook_Reset(&st);
+    AhKeyEvent e; AhHookResult r;
+
+    /* Ctrl+RightAlt passes through, Ctrl is released, Right Alt keeps repeating */
+    e = MakeKey(VK_RMENU, TRUE, FALSE, FALSE, FALSE, TRUE, 50);
+    r = AhHook_ProcessKey(&st, &e, TRUE, TRUE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_PASS);
+    e = MakeKey(VK_RMENU, TRUE, FALSE, FALSE, FALSE, FALSE, 550);
+    e.osSelfDown = TRUE;
+    r = AhHook_ProcessKey(&st, &e, TRUE, TRUE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_PASS);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+    e = MakeKey(VK_RMENU, FALSE, FALSE, FALSE, FALSE, FALSE, 600);
+    e.osSelfDown = TRUE;
+    r = AhHook_ProcessKey(&st, &e, TRUE, TRUE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_PASS); /* else Right Alt stays stuck down system-wide */
+
+    /* The next plain press switches as usual */
+    e = MakeKey(VK_RMENU, TRUE, FALSE, FALSE, FALSE, FALSE, 900);
+    r = AhHook_ProcessKey(&st, &e, TRUE, TRUE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_SWALLOW);
+    TF_ASSERT_EQ(r.action, AH_ACT_RALT_SWITCH);
+}
+
+/* Right Alt on an AltGr layout: fake LCtrl down, RMENU down [, other key], fake LCtrl up, RMENU up */
+static AhHookAction AltGrPress(AhHookState *st, BOOL realCtrl, DWORD otherKey, DWORD holdMs) {
+    AhKeyEvent e = MakeKey(VK_LCONTROL, TRUE, FALSE, FALSE, FALSE, realCtrl, 1000);
+    e.isAltGrCtrl = TRUE;
+    AhHookResult r = AhHook_ProcessKey(st, &e, TRUE, TRUE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_PASS);
+    e = MakeKey(VK_RMENU, TRUE, FALSE, FALSE, FALSE, TRUE, 1000);
+    r = AhHook_ProcessKey(st, &e, TRUE, TRUE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_PASS);
+    TF_ASSERT_EQ(r.action, AH_ACT_NONE);
+    if (otherKey) {
+        e = MakeKey(otherKey, TRUE, FALSE, FALSE, FALSE, TRUE, 1040);
+        TF_ASSERT_EQ(AhHook_ProcessKey(st, &e, TRUE, TRUE, FALSE).disposition, AH_HOOK_PASS);
+    }
+    e = MakeKey(VK_LCONTROL, FALSE, FALSE, FALSE, FALSE, TRUE, 1000 + holdMs);
+    e.isAltGrCtrl = TRUE;
+    AhHook_ProcessKey(st, &e, TRUE, TRUE, FALSE);
+    e = MakeKey(VK_RMENU, FALSE, FALSE, FALSE, FALSE, realCtrl, 1000 + holdMs);
+    r = AhHook_ProcessKey(st, &e, TRUE, TRUE, FALSE);
+    TF_ASSERT_EQ(r.disposition, AH_HOOK_PASS);
+    return r.action;
+}
+
+static void test_altgr_layout_lone_tap_switches(void) {
+    AhHookState st; AhHook_Reset(&st);
+    TF_ASSERT_EQ(AltGrPress(&st, FALSE, 0,   80),  AH_ACT_RALT_SWITCH);
+    TF_ASSERT_EQ(AltGrPress(&st, FALSE, 'Q', 80),  AH_ACT_NONE); /* AltGr+Q types '@' */
+    TF_ASSERT_EQ(AltGrPress(&st, FALSE, 0,   900), AH_ACT_NONE); /* held, then abandoned */
+    TF_ASSERT_EQ(AltGrPress(&st, TRUE,  0,   80),  AH_ACT_NONE); /* real Ctrl + Right Alt */
+    TF_ASSERT_EQ(AltGrPress(&st, FALSE, 0,   80),  AH_ACT_RALT_SWITCH);
+}
+
 static void test_polluted_shortcut_alt_shift_f_ignored(void) {
     AhHookState st; AhHook_Reset(&st);
     AhKeyEvent e; AhHookResult r;
@@ -320,6 +400,12 @@ static void test_layout_cycling_2_and_3_languages(void) {
     TF_ASSERT_EQ(c.nextLang, 0x0411);
     c = AhLayout_SelectNext(three, 3, three[2], 0x0411);
     TF_ASSERT_EQ(c.nextLang, 0x0412);
+
+    /* Several queued presses advance several steps and wrap around */
+    TF_ASSERT_EQ(AhLayout_SelectNth(two, 2, two[0], 0x0412, 2).nextLang, 0x0412);
+    TF_ASSERT_EQ(AhLayout_SelectNth(three, 3, three[0], 0x0412, 2).nextLang, 0x0411);
+    TF_ASSERT_EQ(AhLayout_SelectNth(three, 3, three[0], 0x0412, 4).nextLang, 0x042A);
+    TF_ASSERT(!AhLayout_SelectNth(three, 3, three[0], 0x0412, 0).found);
 }
 
 static void test_cli_parser_all_flags(void) {
@@ -360,6 +446,9 @@ int main(void) {
     TF_RUN(test_lalt_shift_shift_first_and_alt_released_first);
     TF_RUN(test_lalt_rshift_also_triggers);
     TF_RUN(test_win_space_triggers);
+    TF_RUN(test_win_space_win_released_first);
+    TF_RUN(test_ralt_passed_press_is_never_half_swallowed);
+    TF_RUN(test_altgr_layout_lone_tap_switches);
     TF_RUN(test_polluted_shortcut_alt_shift_f_ignored);
     TF_RUN(test_injected_keys_always_ignored);
     TF_RUN(test_disabled_mode_passes_everything);

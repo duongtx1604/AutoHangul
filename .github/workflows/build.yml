@@ -22,6 +22,10 @@ jobs:
         with:
           arch: x64
 
+      - name: Build release EXE
+        shell: cmd
+        run: scripts\build.bat
+
       - name: Build & run automated test suite (Unit, Contract, Integration, Perf, Smoke/Regression)
         shell: cmd
         run: scripts\test_all.bat

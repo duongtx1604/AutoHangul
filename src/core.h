@@ -14,6 +14,7 @@ extern "C" {
 #define AH_MONITOR_INTERVAL_MS  2
 #define AH_MONITOR_DURATION_MS  250
 #define AH_FALLBACK_MIN_MS      45
+#define AH_ALTGR_TAP_MAX_MS     500
 
 #ifndef IME_CMODE_NATIVE
 #define IME_CMODE_NATIVE        0x0001
@@ -50,6 +51,8 @@ typedef struct {
     BOOL      osWinDown;
     BOOL      osCtrlDown;
     DWORD     timeMs;            /* Event timestamp (kb->time) for repeat vs missed-KEYUP detection */
+    BOOL      osSelfDown;        /* OS already saw THIS key go down (i.e. this is a repeat of a passed press) */
+    BOOL      isAltGrCtrl;       /* Fake Left Ctrl that Windows inserts before Right Alt on AltGr layouts */
 } AhKeyEvent;
 
 typedef struct {
@@ -60,6 +63,9 @@ typedef struct {
     BOOL  comboPolluted;
     BOOL  raltSwallowing;
     DWORD raltDownTimeMs;
+    BOOL  winSpaceArmed;         /* Space was pressed during the current Win hold */
+    BOOL  altGrFresh;            /* Fake AltGr Ctrl just went down with no real Ctrl held */
+    BOOL  altGrTap;              /* Lone AltGr press in progress (no other key pressed since) */
 } AhHookState;
 
 typedef struct {
@@ -119,6 +125,8 @@ typedef struct {
 } AhLayoutChoice;
 
 AhLayoutChoice AhLayout_SelectNext(const HKL *list, int count, HKL curHkl, LANGID curLang);
+/* Same, but advances by `steps` presses at once (used when presses queued up). */
+AhLayoutChoice AhLayout_SelectNth(const HKL *list, int count, HKL curHkl, LANGID curLang, int steps);
 
 /* ============================================================================
  * 4. CLI Argument Parser & Path Helpers (Pure, Contract-Tested)

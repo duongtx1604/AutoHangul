@@ -3,6 +3,7 @@
 #include <imm.h>
 #include <richedit.h>
 #include <stdio.h>
+#include "e2e_guard.h"
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "imm32.lib")
@@ -74,11 +75,27 @@ static void PressLeftShiftAlt(void) {
     in.type = INPUT_KEYBOARD; in.ki.wVk = VK_LSHIFT; in.ki.wScan = 0x2A; in.ki.dwFlags = KEYEVENTF_KEYUP; SendInput(1, &in, sizeof(in));
 }
 
+/* Win+Space, releasing either key first */
+static void PressWinSpace(int releaseWinFirst) {
+    const WORD vk[4]   = { VK_LWIN, VK_SPACE, releaseWinFirst ? VK_LWIN : VK_SPACE, releaseWinFirst ? VK_SPACE : VK_LWIN };
+    for (int i = 0; i < 4; i++) {
+        INPUT in;
+        ZeroMemory(&in, sizeof(in));
+        in.type = INPUT_KEYBOARD;
+        in.ki.wVk = vk[i];
+        in.ki.wScan = (vk[i] == VK_LWIN) ? 0x5B : 0x39;
+        in.ki.dwFlags = (i >= 2 ? KEYEVENTF_KEYUP : 0) | (vk[i] == VK_LWIN ? KEYEVENTF_EXTENDEDKEY : 0);
+        SendInput(1, &in, sizeof(in));
+        PumpMs(40);
+    }
+}
+
 static void PressRightAlt(void) {
     SendKey(VK_HANGUL, 0x38, KEYEVENTF_EXTENDEDKEY);
 }
 
 static void TypeKeys(HWND hEdit, const char *keys, wchar_t *outBuf, int outCap) {
+    RequireForeground(GetAncestor(hEdit, GA_ROOT), NULL);
     SetWindowTextW(hEdit, L"");
     PumpMs(25);
     for (const char *p = keys; *p; p++) {
@@ -89,9 +106,15 @@ static void TypeKeys(HWND hEdit, const char *keys, wchar_t *outBuf, int outCap) 
     }
     /* Commit any Hangul/VIE composition reliably across both EDIT and RichEdit50W */
     SendKey(VK_SPACE, 0x39, 0);
-    PumpMs(40);
-    outBuf[0] = 0;
-    GetWindowTextW(hEdit, outBuf, outCap - 1);
+    /* TSF controls insert text asynchronously: wait for the trailing space, not a fixed time */
+    int len = 0;
+    DWORD t0 = GetTickCount();
+    do {
+        PumpMs(40);
+        outBuf[0] = 0;
+        len = GetWindowTextW(hEdit, outBuf, outCap - 1);
+    } while ((len == 0 || outBuf[len - 1] != L' ') && GetTickCount() - t0 < 1000);
+    if (GetTickCount() - t0 > 500) printf("    (text took %lu ms, len=%d)\n", GetTickCount() - t0, len);
 }
 
 static int IsHangul(const wchar_t *s) {
@@ -166,6 +189,7 @@ static void Assert(const char *name, int cond, const wchar_t *got) {
                g_curEdit ? (unsigned)GetCurLang(g_curEdit) : 0,
                (unsigned long long)c, (unsigned long long)o);
         PrintText("Got", got);
+        PrintHeldModifiers();
     }
     fflush(stdout);
 }
@@ -288,6 +312,19 @@ static void RunSuiteOnControl(const char *suiteName, HWND hEdit) {
     PressLeftAltShift(0); PumpMs(80);  /* -> KOR (MUST force open=1 Hangul!) */
     TypeKeys(hEdit, "gks", buf, 64);
     Assert("11. KOR(conv=1,open=0 English) -> VIE -> LeftAlt+Shift -> KOR forces Hangul", IsHangul(buf), buf);
+
+    /*
+     * Case 12: Win+Space away from and back to Korean, releasing Space first and Win first.
+     * Leaving with Left Alt+Shift would already fix the IME on the way out and hide a failure.
+     */
+    for (int winFirst = 0; winFirst < 2; winFirst++) {
+        EnsureMode(hEdit, 0x0412, 0);
+        PressWinSpace(winFirst); PumpMs(300); /* -> VIE */
+        PressWinSpace(winFirst); PumpMs(200); /* -> KOR */
+        TypeKeys(hEdit, "gks", buf, 64);
+        Assert(winFirst ? "12b. VIE -> Win+Space (Win released first) -> KOR forces Hangul"
+                        : "12a. VIE -> Win+Space (Space released first) -> KOR forces Hangul", IsHangul(buf), buf);
+    }
 }
 
 static LRESULT CALLBACK TestHostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {

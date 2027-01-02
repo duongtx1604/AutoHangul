@@ -13,6 +13,9 @@ void AhHook_Reset(AhHookState *st) {
     st->comboPolluted  = FALSE;
     st->raltSwallowing = FALSE;
     st->raltDownTimeMs = 0;
+    st->winSpaceArmed  = FALSE;
+    st->altGrFresh     = FALSE;
+    st->altGrTap       = FALSE;
 }
 
 AhHookResult AhHook_ProcessKey(AhHookState *st,
@@ -55,7 +58,8 @@ AhHookResult AhHook_ProcessKey(AhHookState *st,
         }
     }
     if (st->winDown && !ev->osWinDown && !((vk == VK_LWIN || vk == VK_RWIN) && ev->isUp)) {
-        st->winDown = FALSE;
+        st->winDown       = FALSE;
+        st->winSpaceArmed = FALSE;
     }
     /*
      * NOTE: NEVER clear st->raltSwallowing using GetAsyncKeyState!
@@ -63,6 +67,18 @@ AhHookResult AhHook_ProcessKey(AhHookState *st,
      * its async key-state table for that key. Stale raltSwallowing is healed via
      * event timestamps (> 1500 ms) inside the Right Alt handler below.
      */
+
+    /*
+     * AltGr layouts (German, French, ...): Windows reports Right Alt as a fake Left Ctrl
+     * followed by VK_RMENU. Remember whether that pair started without a real Ctrl held.
+     */
+    if (ev->isAltGrCtrl) {
+        if (ev->isDown) st->altGrFresh = !ev->osCtrlDown;
+        return res;
+    }
+    if (ev->isDown && vk != VK_RMENU && vk != VK_HANGUL) {
+        st->altGrTap = FALSE; /* AltGr is being used to type a character, not as a switch key */
+    }
 
     if (vk == VK_LMENU) {
         if (ev->isDown) {
@@ -111,13 +127,26 @@ AhHookResult AhHook_ProcessKey(AhHookState *st,
     }
 
     if (vk == VK_LWIN || vk == VK_RWIN) {
-        if (ev->isDown) st->winDown = TRUE;
-        else if (ev->isUp) st->winDown = FALSE;
+        if (ev->isDown) {
+            st->winDown = TRUE;
+        } else if (ev->isUp) {
+            /*
+             * Windows may only commit the Win+Space choice when Win is released, and Win is
+             * often released before Space: always re-check the IME at this point.
+             */
+            if (st->winSpaceArmed) {
+                res.action = AH_ACT_LANG_SWITCH;
+            }
+            st->winDown       = FALSE;
+            st->winSpaceArmed = FALSE;
+        }
         return res;
     }
 
     if (vk == VK_SPACE && st->winDown) {
-        if (ev->isUp) {
+        if (ev->isDown) {
+            st->winSpaceArmed = TRUE;
+        } else if (ev->isUp) {
             res.action = AH_ACT_LANG_SWITCH;
         }
         return res;
@@ -139,6 +168,14 @@ AhHookResult AhHook_ProcessKey(AhHookState *st,
                 if (st->raltSwallowing && (DWORD)(ev->timeMs - st->raltDownTimeMs) > 1500) {
                     st->raltSwallowing = FALSE;
                 }
+                /*
+                 * Windows already saw this key go down (press passed through with Ctrl/LAlt/Win,
+                 * or the mode was enabled mid-press). Swallowing now would also swallow the
+                 * KEYUP and leave Right Alt stuck down in every app, so keep passing it.
+                 */
+                if (!st->raltSwallowing && ev->osSelfDown) {
+                    return res;
+                }
                 if (!st->raltSwallowing && !ev->osCtrlDown && !st->laltDown && !st->winDown) {
                     st->raltSwallowing = TRUE;
                     st->raltDownTimeMs = ev->timeMs;
@@ -151,10 +188,21 @@ AhHookResult AhHook_ProcessKey(AhHookState *st,
                     res.disposition = AH_HOOK_SWALLOW;
                     return res;
                 }
+                /* AltGr layout: pass the press so AltGr characters work; a lone tap switches on release */
+                if (st->altGrFresh && !st->laltDown && !st->shiftDown && !st->winDown) {
+                    st->altGrTap       = TRUE;
+                    st->raltDownTimeMs = ev->timeMs;
+                }
+                st->altGrFresh = FALSE;
             } else if (ev->isUp && st->raltSwallowing) {
                 st->raltSwallowing = FALSE;
                 res.disposition = AH_HOOK_SWALLOW;
                 return res;
+            } else if (ev->isUp && st->altGrTap) {
+                st->altGrTap = FALSE;
+                if ((DWORD)(ev->timeMs - st->raltDownTimeMs) <= AH_ALTGR_TAP_MAX_MS) {
+                    res.action = AH_ACT_RALT_SWITCH;
+                }
             }
             return res;
         }
@@ -268,12 +316,16 @@ AhImeDecision AhMonitor_Step(AhMonitorState *ms, const AhImeObservation *obs) {
  * ============================================================================ */
 
 AhLayoutChoice AhLayout_SelectNext(const HKL *list, int count, HKL curHkl, LANGID curLang) {
+    return AhLayout_SelectNth(list, count, curHkl, curLang, 1);
+}
+
+AhLayoutChoice AhLayout_SelectNth(const HKL *list, int count, HKL curHkl, LANGID curLang, int steps) {
     AhLayoutChoice ch;
     ch.nextHkl  = NULL;
     ch.nextLang = 0;
     ch.found    = FALSE;
 
-    if (!list || count < 2) {
+    if (!list || count < 2 || steps < 1) {
         return ch;
     }
 
@@ -296,7 +348,7 @@ AhLayoutChoice AhLayout_SelectNext(const HKL *list, int count, HKL curHkl, LANGI
     }
     if (curIdx < 0) curIdx = 0;
 
-    HKL next = list[(curIdx + 1) % count];
+    HKL next = list[(curIdx + steps % count) % count];
     ch.nextHkl  = next;
     ch.nextLang = (LANGID)LOWORD((ULONG_PTR)next);
     ch.found    = TRUE;
@@ -307,18 +359,23 @@ AhLayoutChoice AhLayout_SelectNext(const HKL *list, int count, HKL curHkl, LANGI
  * 4. CLI Argument Parser & Path Helpers
  * ============================================================================ */
 
+/* Ordinal compare: unlike lstrcmpiW, not affected by the user's locale (e.g. Turkish I) */
+static BOOL ArgEquals(const wchar_t *arg, const wchar_t *flag) {
+    return CompareStringOrdinal(arg, -1, flag, -1, TRUE) == CSTR_EQUAL;
+}
+
 AhCliCommand AhCli_ParseArgs(int argc, const wchar_t *const *argv) {
     if (!argv || argc <= 1) {
         return AH_CLI_RUN;
     }
     for (int i = 1; i < argc; i++) {
         if (!argv[i] || argv[i][0] == L'\0') continue;
-        if (lstrcmpiW(argv[i], L"--stop") == 0)                return AH_CLI_STOP;
-        if (lstrcmpiW(argv[i], L"--status") == 0)              return AH_CLI_STATUS;
-        if (lstrcmpiW(argv[i], L"--install-startup") == 0)     return AH_CLI_INSTALL_STARTUP;
-        if (lstrcmpiW(argv[i], L"--remove-startup") == 0)      return AH_CLI_REMOVE_STARTUP;
-        if (lstrcmpiW(argv[i], L"--enable-ralt-switch") == 0)  return AH_CLI_ENABLE_RALT;
-        if (lstrcmpiW(argv[i], L"--disable-ralt-switch") == 0) return AH_CLI_DISABLE_RALT;
+        if (ArgEquals(argv[i], L"--stop"))                return AH_CLI_STOP;
+        if (ArgEquals(argv[i], L"--status"))              return AH_CLI_STATUS;
+        if (ArgEquals(argv[i], L"--install-startup"))     return AH_CLI_INSTALL_STARTUP;
+        if (ArgEquals(argv[i], L"--remove-startup"))      return AH_CLI_REMOVE_STARTUP;
+        if (ArgEquals(argv[i], L"--enable-ralt-switch"))  return AH_CLI_ENABLE_RALT;
+        if (ArgEquals(argv[i], L"--disable-ralt-switch")) return AH_CLI_DISABLE_RALT;
         return AH_CLI_UNKNOWN;
     }
     return AH_CLI_RUN;

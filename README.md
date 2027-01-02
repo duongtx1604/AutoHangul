@@ -3,7 +3,7 @@
 # AutoHangul
 
 **Always start Windows Korean IME in Hangul (`가`) mode when switching languages.**
-Pure Win32 C · ~145 KB Portable EXE · 0% Idle CPU · < 2 ms Switch · Win11 Fluent Tray Icon · 100% Offline
+Pure Win32 C · ~165 KB Portable EXE · 0% Idle CPU · < 2 ms Switch · Win11 Fluent Tray Icon · 100% Offline
 
 [![Latest release](https://img.shields.io/github/v/release/duongtx1604/AutoHangul?sort=semver&label=download)](https://github.com/duongtx1604/AutoHangul/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/duongtx1604/AutoHangul/total)](https://github.com/duongtx1604/AutoHangul/releases)
@@ -43,8 +43,8 @@ Windows 10/11 provides **no built-in setting** to remove the English (`A`) sub-m
   - **Optional 1-Key Language Switch mode (*Right Alt switches language*, off by default):** Repurposes `Right Alt` (`한/영`) into a single-key language switcher — tap `Right Alt` once to flip directly between **Korean (`가`) ↔ Vietnamese / Japanese / Chinese / English** using non-blocking `WM_INPUTLANGCHANGEREQUEST` (zero synthetic `Alt` keys, zero menu-bar focus loss, zero screen stutter). Works across Win32, TSF, and Chromium/Electron (`Chrome`, `Edge`, `VS Code`).
 - **Zero shortcut interference:** Chorded shortcuts like `Alt + Shift + F` (format code in VS Code) and `Ctrl + Right Alt` (`AltGr`) are preserved and never misfire.
 - **Works everywhere on Windows 10 & 11:** Tested across classic Win32 controls, modern TSF (`RichEdit50W`, Word, Notepad), Chromium & Electron apps (`Chrome`, `Edge`, `VS Code`, `Discord`, `Slack`, `Notion`), and UWP apps (`CoreWindow`).
-- **Native Windows 11 Fluent tray icon:** Crisp flat monochrome white `가` icon matching Windows 11's native taskbar icons (Wi-Fi, Volume, Battery), with automatic light-taskbar adaptation and a Fluent diagonal-slash icon when paused.
-- **100% Zero-Registry & Portable:** Stores optional settings in a plain `AutoHangul.ini` right beside `AutoHangul.exe`, and manages **Start with Windows** via a standard Startup folder shortcut (`%APPDATA%\...\Startup\AutoHangul.lnk`) — never writes to the Windows Registry, auto-updates if you move the folder, retries on early logon, and recovers cleanly after sleep/wake or lock/unlock.
+- **Native Windows 11 Fluent tray icon:** Crisp flat `가` glyph matching Windows 11's native taskbar icons (Wi-Fi, Volume, Battery), with a blue accent underline so it is never confused with Windows' own `가` IME indicator. Adapts to light taskbars; when paused, the underline turns gray and a Fluent diagonal slash appears.
+- **100% Zero-Registry & Portable:** Stores optional settings in a plain `AutoHangul.ini` right beside `AutoHangul.exe`, and manages **Start with Windows** via a standard Startup folder shortcut (`%APPDATA%\...\Startup\AutoHangul.lnk`) — never writes to the Windows Registry (it only deletes the entries left behind by v1.0–1.2), auto-updates if you move the folder, retries on early logon, and recovers cleanly after sleep/wake or lock/unlock.
 - **100% offline & private:** Zero network calls, zero keystroke logging, zero telemetry, zero external runtimes.
 
 ---
@@ -53,10 +53,10 @@ Windows 10/11 provides **no built-in setting** to remove the English (`A`) sub-m
 
 1. Download **`AutoHangul.exe`** (or `AutoHangul-windows-x64.zip`) from the [**Latest Release**](https://github.com/duongtx1604/AutoHangul/releases/latest).
 2. Put `AutoHangul.exe` anywhere you keep portable tools (e.g., `D:\Tools\AutoHangul\AutoHangul.exe`) and double-click it.
-3. Right-click the white **`가`** icon in the Windows system tray:
+3. Right-click the **`가`** icon with the blue underline in the Windows system tray:
    - **Active (Auto Hangul)** — pause or resume anytime (double-click the tray icon for a quick toggle).
-   - **Right Alt switches language** — optional 1-key mode: pressing `Right Alt` (`한/영`) switches input languages (e.g., `Korean (가)` ↔ `Vietnamese`) instead of `가 ↔ A`.
-   - **Start with Windows** — launch automatically at every Windows login.
+   - **Right Alt switches language** — optional 1-key mode: pressing `Right Alt` (`한/영`) switches input languages (e.g., `Korean (가)` ↔ `Vietnamese`) instead of `가 ↔ A`. On layouts with `AltGr` (German, French…), a quick tap on its own switches, and `AltGr` combinations still type their characters.
+   - **Start with Windows** — launch automatically at every Windows login. If AutoHangul was turned off in Task Manager, Windows keeps blocking it; AutoHangul then opens **Settings > Apps > Startup** so you can turn it back on.
    - **Exit** — unhook cleanly and exit.
 
 ### Command-Line Options
@@ -64,7 +64,7 @@ Windows 10/11 provides **no built-in setting** to remove the English (`A`) sub-m
 For scripting or automated setups:
 
 ```powershell
-AutoHangul.exe --install-startup      # Create Windows Startup folder shortcut (AutoHangul.lnk)
+AutoHangul.exe --install-startup      # Create Windows Startup folder shortcut (exit code 3: blocked in Task Manager)
 AutoHangul.exe --remove-startup       # Remove AutoHangul.lnk from Startup folder
 AutoHangul.exe --enable-ralt-switch   # Enable optional 1-key Right Alt language switching (in AutoHangul.ini)
 AutoHangul.exe --disable-ralt-switch  # Restore default Right Alt (가 ↔ A) behavior (in AutoHangul.ini)
@@ -72,41 +72,47 @@ AutoHangul.exe --stop                 # Gracefully exit a running instance
 AutoHangul.exe --status               # Exit code 0 if running, 1 if not running
 ```
 
+AutoHangul is a windowed app, so PowerShell does not wait for it or set `$LASTEXITCODE`. To read an exit code:
+
+```powershell
+(Start-Process .\AutoHangul.exe --status -Wait -PassThru).ExitCode
+```
+
 ---
 
 ## Measured, Not Claimed — 6-Layer Automated Test Suite
 
-Unlike brittle scripts that break silently across Windows updates or apps, AutoHangul separates its core logic (`src/core.c`) from the Win32 shell (`src/main.c`) and verifies every release through **6 automated test layers** (`scripts\test_all.bat` + GitHub Actions CI):
+Unlike brittle scripts that break silently across Windows updates or apps, AutoHangul separates its core logic (`src/core.c`) from the Win32 shell (`src/main.c`) and tests it in **6 layers**. Layers 1–5 run in GitHub Actions on every push (`scripts\test_all.bat`); layer 6 types real keys, so it is run by hand on a PC with the Korean and Vietnamese keyboards installed (`scripts\test.bat`):
 
 | Test Layer | Suite | Coverage & Measured Results |
 |---|---|---|
-| **1. Unit** | `tests/test_unit.c` | **20/20 PASS** — hook state machine, stuck-modifier self-healing, `Right Alt` auto-repeat suppression, `Shift+RightAlt` overlap, `Ctrl+RightAlt` AltGr preservation, `IMC_GETOPENSTATUS == 0` (`conv=1, open=0`) detection, Excel `0x0FBB`, layout cycling, CLI & path helpers |
+| **1. Unit** | `tests/test_unit.c` | **23/23 PASS** — hook state machine, `Win + Space` in either release order, stuck-modifier self-healing, `Right Alt` auto-repeat suppression, lone `AltGr` taps, `Shift+RightAlt` overlap, `Ctrl+RightAlt` AltGr preservation, `IMC_GETOPENSTATUS == 0` (`conv=1, open=0`) detection, Excel `0x0FBB`, layout cycling, CLI & path helpers |
 | **2. Error & Contract** | `tests/test_contract_error.c` | **6/6 PASS** — `NULL` guards, invalid counts, hung IME window timeout, path buffer boundaries, corrupt/missing INI fallback |
-| **3. Integration** | `tests/test_integration.c` | **2/2 PASS** — real 2-thread lock-free Hook → Event → Worker pipeline, CLI exit codes, Startup `.lnk` lifecycle, strict **Zero-Registry** audit |
+| **3. Integration** | `tests/test_shell_sim.c`, `tests/test_integration.c` | **11/11 PASS** — the real worker, tray and startup code from `main.c` on a simulated desktop (lost wake-ups, queued presses, slow apps), then the real EXE: CLI exit codes, Startup `.lnk` lifecycle, **Zero-Registry** audit, cleanup of v1.0–1.2 registry entries |
 | **4. Performance & Load** | `tests/test_perf_load.c` | **3/3 PASS** — **1,000,000 hook events in ~5 ms (~5 ns/event)**, 100,000 switch cycles in ~1.7 ms, **0 KB memory leak / 0 handle leak** |
 | **5. Smoke & Regression** | `tests/test_smoke_regression.c` | **9/9 PASS** — locks down all 8 historical bugs + live `AutoHangul.exe` lifecycle, single-instance mutex & Private RAM budget |
-| **6. End-to-End (E2E)** | `tests/e2e_*.c` | Real `SendInput` typing (`gks` → `한`, `aa` → `â`) across **Win32 `EDIT`**, **RichEdit50W (TSF)**, and **Google Chrome (Chromium TSF)** for both `RightAlt=OFF` (24 cases) and `RightAlt=ON` (20 cases) |
+| **6. End-to-End (E2E)** | `tests/e2e_*.c` | Real `SendInput` typing (`gks` → `한`, `aa` → `â`) in **Win32 `EDIT`** and **RichEdit50W (TSF)** with `RightAlt=OFF` (28 cases) and `RightAlt=ON` (20 cases), and in **Edge / Chrome** with `RightAlt=OFF` (8 cases) |
 
-| Metric | AutoHangul (`v1.4.0`) |
+| Metric | AutoHangul (`v1.4.1`) |
 |---|---|
 | Language & Runtime | Pure Win32 C (zero external DLLs / zero .NET / zero AHK) |
-| Binary Size | ~150 KB (includes 4 multi-DPI 16–256 px Fluent icons & PerMonitorV2 manifest) |
+| Binary Size | ~165 KB (includes 4 multi-DPI 16–256 px Fluent icons & PerMonitorV2 manifest) |
 | Private RAM Usage | **~2.6 MB** (Working Set - Private) |
 | Idle CPU Usage | **0.0%** (100% event-driven `WH_KEYBOARD_LL`) |
-| Hook Latency | **~4.1 ns/event** (0 blocking syscalls on hook thread) |
-| Registry Writes | **0** (100% portable `AutoHangul.ini` + Startup `.lnk`) |
+| Hook Decision Logic | **~4–5 ns/event** (pure logic in `core.c`, not counting Windows' own hook dispatch; the hook has its own thread and makes no blocking calls) |
+| Registry Writes | **0** (only deletes v1.0–1.2 leftovers; 100% portable `AutoHangul.ini` + Startup `.lnk`) |
 
 ---
 
 ## How It Works
 
-1. **Zero-overhead keyboard hook (`WH_KEYBOARD_LL`):** Tracks only clean `Left Alt + Shift` and `Win + Space` transitions without blocking any keystrokes (returns `CallNextHookEx` in microseconds).
+1. **Zero-overhead keyboard hook (`WH_KEYBOARD_LL`):** Tracks only clean `Left Alt + Shift` and `Win + Space` transitions without blocking any keystrokes (returns `CallNextHookEx` in microseconds). The hook runs on its own thread, so tray, disk or shell work can never delay your typing.
 2. **Accurate multi-thread focus resolution:** Uses `GetGUIThreadInfo(0, &gti)` to find the true focused child window and input thread — essential for UWP (`ApplicationFrameWindow` → `CoreWindow`) and Chromium/Electron apps.
 3. **2 ms transition monitor:** On a clean language switch, temporarily enables 2 ms polling for up to 250 ms (releasing `timeEndPeriod(1)` immediately afterward so battery and idle CPU are untouched).
 4. **Clean Hangul enforcement + hardware fallback:**
    - Queries `ImmGetDefaultIMEWnd` via `WM_IME_CONTROL` (`IMC_GETCONVERSIONMODE`).
    - As soon as the focused thread switches to Korean (`0x0412`) in English (`A`) mode (or carries a stale full-width bit), sends `IMC_SETCONVERSIONMODE(IME_CMODE_NATIVE)` + `IMC_SETOPENSTATUS(1)` — works immediately even while `Left Alt` is still physically held down.
-   - If an app ignores `WM_IME_CONTROL`, waits for switch modifiers to release and injects the exact hardware-mapped `VK_HANGUL` scancode (`MapVirtualKeyExW`, supporting `kbd101a.dll` `E0 38`).
+   - If an app ignores `WM_IME_CONTROL`, waits for all modifier keys to be released and injects the exact hardware-mapped `VK_HANGUL` scancode (`MapVirtualKeyExW`, supporting `kbd101a.dll` `E0 38`).
    - Stops monitoring immediately once Hangul is confirmed and you begin typing, or the instant you press `Right Alt` — so it never disrupts active Hangul composition.
 
 ---
@@ -125,7 +131,7 @@ AutoHangul works with **Korean (`한국어` — Microsoft IME)** paired with any
 
 ## Build From Source
 
-Requires **Visual Studio 2019 / 2022** (or Build Tools for Visual Studio with the C++ x64 workload).
+Exit AutoHangul first if it is running from `build\`. Requires **Visual Studio 2019 / 2022** (or Build Tools for Visual Studio with the C++ x64 workload).
 
 ```bat
 git clone https://github.com/duongtx1604/AutoHangul.git
@@ -138,9 +144,12 @@ Output binary: `build\AutoHangul.exe` (compiled with `/W4 /WX /O2 /GL /MT /LTCG`
 To run the 6-layer automated test suite:
 
 ```bat
-scripts\test_all.bat             :: Layers 1–5 (CI-safe, ~5 seconds)
-scripts\test_all.bat --with-e2e  :: Layers 1–6 (adds live OS Win32/TSF + Right Alt E2E)
+scripts\test_all.bat             :: Layers 1–5 (isolated: a running AutoHangul is not touched)
+scripts\test_all.bat --with-e2e  :: Layers 1–6
+scripts\test.bat                 :: Layer 6 only
 ```
+
+Layer 6 sends real keystrokes and mouse clicks: exit AutoHangul first and do not use the PC while it runs.
 
 ---
 
@@ -153,24 +162,28 @@ AutoHangul/
 ├── docs/                         # README visual assets
 ├── scripts/
 │   ├── build.bat                 # MSVC x64 release build script
-│   ├── test_all.bat              # 6-layer automated test runner (CI + optional E2E)
-│   ├── test.bat                  # Standalone E2E runner
+│   ├── msvc_env.bat              # Finds and loads the MSVC toolchain
+│   ├── test_all.bat              # Layers 1–5 (CI), plus layer 6 with --with-e2e
+│   ├── test.bat                  # Layer 6: real-keyboard E2E runner
 │   └── generate_assets.py        # Reproducible icon & banner generator
 ├── src/
 │   ├── core.h / core.c           # Pure, deterministic hook & IME decision engine
-│   ├── main.c                    # 2-thread Win32 shell (Hook + Worker + Tray + INI + Startup)
+│   ├── main.c                    # 3-thread Win32 shell (UI/Tray + Hook + Worker, INI, Startup)
 │   ├── resource.h                # Resource IDs & version constants
 │   ├── app.rc                    # Embedded icons, version info, manifest
 │   └── app.manifest              # PerMonitorV2 DPI awareness & Windows 10/11 support
 ├── tests/
-│   ├── test_unit.c               # Layer 1: Unit tests (20 cases)
+│   ├── test_unit.c               # Layer 1: Unit tests (23 cases)
 │   ├── test_contract_error.c     # Layer 2: Error handling & contract tests (6 cases)
-│   ├── test_integration.c        # Layer 3: 2-thread pipeline, CLI & Zero-Registry audit
+│   ├── test_shell_sim.c          # Layer 3a: real main.c code on a simulated desktop
+│   ├── test_integration.c        # Layer 3b: real EXE, CLI, Zero-Registry audit & legacy cleanup
 │   ├── test_perf_load.c          # Layer 4: 1M-event latency, 100k load & leak tests
 │   ├── test_smoke_regression.c   # Layer 5: 8 regression locks + live EXE smoke test
-│   ├── e2e_win32_tsf.c           # Layer 6a: 24-case Win32 EDIT + RichEdit50W (RightAlt=OFF)
+│   ├── e2e_win32_tsf.c           # Layer 6a: 28-case Win32 EDIT + RichEdit50W (RightAlt=OFF)
 │   ├── e2e_right_alt_switch.c    # Layer 6b: 20-case Win32 EDIT + RichEdit50W (RightAlt=ON)
-│   └── e2e_chromium.c            # Layer 6c: 8-case Chromium (Chrome/Edge TSF) suite
+│   ├── e2e_chromium.c            # Layer 6c: 8-case Chromium (Chrome/Edge TSF) suite
+│   ├── ime_test_page.html        # Page used by the Chromium suite
+│   └── e2e_guard.h               # Stops the E2E suites if the test window loses focus
 ├── CHANGELOG.md
 ├── LICENSE
 ├── README.md
@@ -184,7 +197,7 @@ AutoHangul/
 <details>
 <summary><strong>Does AutoHangul log my keystrokes or connect to the internet?</strong></summary>
 
-No. AutoHangul has **zero networking code** (does not link WinHTTP, WinINet, or Winsock) and never records or inspects typed text. The low-level hook only checks modifier/trigger key codes (`Left Alt`, `Shift`, `Win`, `Space`, `Right Alt`) and exits in nanoseconds. The entire implementation is in two small, auditable C files: [`src/core.c`](src/core.c) and [`src/main.c`](src/main.c).
+No. AutoHangul has **zero networking code** (does not link WinHTTP, WinINet, or Winsock) and never records or inspects typed text. The low-level hook looks for modifier/trigger keys (`Left Alt`, `Shift`, `Win`, `Space`, `Right Alt`). For up to 250 ms after a language switch it also checks *whether* a letter or digit was pressed, so it can stop adjusting the IME once you start typing; which key it was is never stored or passed on. The entire implementation is in two small, auditable C files: [`src/core.c`](src/core.c) and [`src/main.c`](src/main.c).
 
 </details>
 

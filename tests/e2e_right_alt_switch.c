@@ -2,6 +2,7 @@
 #include <windows.h>
 #include <imm.h>
 #include <stdio.h>
+#include "e2e_guard.h"
 
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "imm32.lib")
@@ -54,6 +55,7 @@ static void PressLeftAltShift(void) {
 }
 
 static void TypeKeys(HWND hEdit, const char *keys, wchar_t *outBuf, int cap) {
+    RequireForeground(GetAncestor(hEdit, GA_ROOT), NULL);
     SetWindowTextW(hEdit, L"");
     PumpMs(25);
     for (const char *p = keys; *p; p++) {
@@ -63,9 +65,15 @@ static void TypeKeys(HWND hEdit, const char *keys, wchar_t *outBuf, int cap) {
         PumpMs(15);
     }
     SendKey(VK_SPACE, 0x39, 0);
-    PumpMs(40);
-    outBuf[0] = 0;
-    GetWindowTextW(hEdit, outBuf, cap - 1);
+    /* TSF controls insert text asynchronously: wait for the trailing space, not a fixed time */
+    int len = 0;
+    DWORD t0 = GetTickCount();
+    do {
+        PumpMs(40);
+        outBuf[0] = 0;
+        len = GetWindowTextW(hEdit, outBuf, cap - 1);
+    } while ((len == 0 || outBuf[len - 1] != L' ') && GetTickCount() - t0 < 1000);
+    if (GetTickCount() - t0 > 500) printf("    (text took %lu ms, len=%d)\n", GetTickCount() - t0, len);
 }
 
 static int IsHangul(const wchar_t *s) {

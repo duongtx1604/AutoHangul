@@ -2,7 +2,33 @@
 
 All notable changes to **AutoHangul** will be documented in this file.
 
-## [1.4.0] - 2026-01-01
+## [1.4.1] - 2027-01-02
+
+### Fixed
+- **`Right Alt` could stay stuck down system-wide** in *Right Alt switches language* mode: holding `Ctrl + Right Alt` and releasing `Ctrl` first swallowed the `Right Alt` release. A press that Windows has already seen is now always passed through to its release.
+- **`Win + Space` did not force Hangul** when `Win` was released before `Space`, or when `Win` was held for more than 250 ms. The IME is now checked again when `Win` is released.
+- The `VK_HANGUL` fallback is no longer injected while `Win`, `Ctrl` or `Right Alt` is held.
+- **"Start with Windows" could not be turned back on** after being disabled in Task Manager, without any message. AutoHangul now says so and opens Settings; `--install-startup` returns exit code 3 in this case.
+- **Lost wake-ups in the worker thread:** a second language switch within 20 ms could wait until the next key press, and exiting during a switch could take 1 second.
+- `Right Alt` presses made while an app is slow to respond are all counted.
+- `Right Alt` now switches away from `AltGr` layouts (German, French…) with a lone tap; `AltGr` combinations still type their characters.
+- The autostart entry and settings that v1.0–1.2 left in the registry are moved to the Startup shortcut and INI file, then deleted. Before, the old entry kept starting AutoHangul.
+- A setting that cannot be saved (read-only folder) now shows a notification.
+- The tray icon retry now stops after 30 attempts, and recognizes an icon that Explorer added late.
+
+### Changed
+- **Tray icon:** the `가` glyph has a blue accent underline, so it is no longer mistaken for Windows' own Korean IME indicator. Paused: gray underline and diagonal slash.
+- Icons now really include the 20 px size (125% scaling).
+- The keyboard hook has its own thread, so tray, disk and shell calls can no longer delay typing. It is renewed after sleep and unlock.
+- DLLs are loaded from System32 only, and the manifest declares `asInvoker`.
+
+### Tests
+- `test_all.bat` uses an isolated test instance and no longer stops a running AutoHangul or rewrites its Startup shortcut.
+- New `test_shell_sim.c` runs the real worker, tray and startup code; it replaces a test that exercised a copy of the worker.
+- `test.bat` now runs all E2E suites, including Chromium (its test page was missing) and new `Win + Space` cases, and refuses to start while AutoHangul is running.
+- The E2E suites stop as soon as the test window loses focus, wait for the typed text instead of a fixed 40 ms (false failures in RichEdit), and run the browser in guest mode.
+
+## [1.4.0] - 2027-01-01
 
 ### Fixed
 - **Windows 11 Korean IME English-mode (`conv=0x1, open=0`) bug:** Fixed the root cause where switching back to Korean via `Left Alt + Shift` or `Right Alt` stayed stuck in English (`A`) mode when Windows 11 reported `IMC_GETCONVERSIONMODE == 0x1` while `IMC_GETOPENSTATUS == 0`. AutoHangul now queries both `IMC_GETCONVERSIONMODE` and `IMC_GETOPENSTATUS`, opens IME first (`IMC_SETOPENSTATUS(1)` -> `IMC_SETCONVERSIONMODE(1)`), and escalates to hardware `VK_HANGUL` if a TSF app reverts it.
@@ -20,7 +46,7 @@ All notable changes to **AutoHangul** will be documented in this file.
   5. **Smoke & Regression Tests** (`tests/test_smoke_regression.c`) — 8 regression locks + live EXE lifecycle & RAM budget
   6. **End-to-End (E2E) System Tests** (`tests/e2e_win32_tsf.c` 24 cases, `tests/e2e_right_alt_switch.c` 20 cases, `tests/e2e_chromium.c` 8 cases)
 
-## [1.3.0] - 2026-01-01
+## [1.3.0] - 2027-01-01
 
 ### Changed
 - **100% Zero-Registry Portable Architecture:** AutoHangul no longer writes any keys or values to the Windows Registry.
@@ -28,7 +54,7 @@ All notable changes to **AutoHangul** will be documented in this file.
   - **Start with Windows** now uses a standard Windows Startup folder shortcut (`%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\AutoHangul.lnk`) instead of modifying `HKCU\...\Run` or `StartupApproved`.
   - Deleting the `AutoHangul` folder leaves zero residue in the Windows Registry.
 
-## [1.2.0] - 2026-01-01
+## [1.2.0] - 2027-01-01
 
 ### Fixed (Critical)
 - **Eliminated screen stutter / keyboard freeze:** Moved all cross-process IME (`SendMessageTimeoutW`) and language-switching work off the `WH_KEYBOARD_LL` hook thread onto a dedicated background worker thread signaled via a lock-free `Event`. The low-level keyboard hook now performs zero blocking syscalls and always returns in < 1 µs.
@@ -36,7 +62,7 @@ All notable changes to **AutoHangul** will be documented in this file.
 - **Fixed accidental switch to English (`A`) when typing Korean double consonants (`Shift` + `Right Alt`):** Right Alt quick-switch now cleanly swallows `Right Alt` even if `Shift` is still momentarily held (while still preserving `Ctrl + Right Alt` / `AltGr`).
 - Removed unnecessary `ole32.lib` / COM dependency for an even lighter footprint.
 
-## [1.1.0] - 2026-01-01
+## [1.1.0] - 2027-01-01
 
 ### Added
 - **Optional 1-Key `Right Alt` Language Switching** (`Right Alt switches language` toggle in system tray menu, persisted in `HKCU\Software\AutoHangul\RightAltSwitchLang`):
@@ -46,7 +72,7 @@ All notable changes to **AutoHangul** will be documented in this file.
 - New CLI flags: `--enable-ralt-switch` and `--disable-ralt-switch` (live-reloads running instance).
 - Automated 24-case E2E test suite (`tests/e2e_right_alt_switch.c` + Chromium suite) covering `Right Alt` language switching.
 
-## [1.0.0] - 2026-01-01
+## [1.0.0] - 2027-01-01
 
 ### Added
 - Native Win32 C background utility (`AutoHangul.exe`, ~100 KB, zero external dependencies).
