@@ -118,9 +118,9 @@ static DWORD RunWait(const wchar_t *exe, const wchar_t *args) {
 static void smoke_exe_lifecycle_and_memory_budget(void) {
     wchar_t selfPath[MAX_PATH], ahExe[MAX_PATH];
     GetModuleFileNameW(NULL, selfPath, MAX_PATH);
-    TF_ASSERT(AhPath_BuildSiblingFile(selfPath, L"AutoHangul.exe", ahExe, MAX_PATH));
+    TF_ASSERT(AhPath_BuildSiblingFile(selfPath, L"AutoHangulTest.exe", ahExe, MAX_PATH));
 
-    /* Ensure stopped first */
+    /* Isolated test instance: the user's own AutoHangul keeps running. Ensure no leftover one. */
     RunWait(ahExe, L"--stop");
     Sleep(200);
     TF_ASSERT_EQ(RunWait(ahExe, L"--status "), 1); /* Also tests REG-008 trailing space! */
@@ -142,13 +142,15 @@ static void smoke_exe_lifecycle_and_memory_budget(void) {
     PROCESS_MEMORY_COUNTERS_EX pmc = { sizeof(pmc) };
     if (GetProcessMemoryInfo(pi.hProcess, (PROCESS_MEMORY_COUNTERS *)&pmc, sizeof(pmc))) {
         SIZE_T privMB = pmc.PrivateUsage / (1024 * 1024);
-        printf("    Live AutoHangul.exe PrivateUsage = %llu MB\n", (unsigned long long)privMB);
+        printf("    Live AutoHangulTest.exe PrivateUsage = %llu MB\n", (unsigned long long)privMB);
         TF_ASSERT(privMB < 12);
     }
 
-    /* Graceful shutdown via --stop */
+    /* Graceful shutdown via --stop, without hitting the 1000 ms thread-join timeouts */
+    double t0 = TfNowMs();
     TF_ASSERT_EQ(RunWait(ahExe, L"--stop"), 0);
     TF_ASSERT_EQ(WaitForSingleObject(pi.hProcess, 3000), WAIT_OBJECT_0);
+    TF_ASSERT(TfNowMs() - t0 < 900.0);
     CloseHandle(pi.hProcess);
     CloseHandle(pi.hThread);
     TF_ASSERT_EQ(RunWait(ahExe, L"--status"), 1);

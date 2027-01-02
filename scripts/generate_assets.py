@@ -15,6 +15,10 @@ FONT_BOLD = str(FONTS_DIR / "Pretendard-Bold.ttf")
 FONT_SEMIBOLD = str(FONTS_DIR / "Pretendard-SemiBold.ttf")
 FONT_MEDIUM = str(FONTS_DIR / "Pretendard-Medium.ttf")
 
+# Windows 11 default accent blue, in the shades Fluent uses on dark and light surfaces
+ACCENT_ON_DARK = (76, 194, 255)
+ACCENT_ON_LIGHT = (0, 95, 184)
+
 
 def render_win11_tray_icon(size: int, light_glyph: bool = True, paused: bool = False) -> Image.Image:
     """
@@ -22,6 +26,10 @@ def render_win11_tray_icon(size: int, light_glyph: bool = True, paused: bool = F
     - light_glyph=True  -> pure white (#FFFFFF) for Windows 11 Dark Taskbar (standard).
     - light_glyph=False -> deep charcoal (#1A1A1A) for Windows 11 Light Taskbar.
     - paused=True       -> dimmed glyph + sleek Windows 11 Fluent diagonal slash (like muted audio).
+
+    The rounded accent underline is AutoHangul's signature: Windows' own Korean IME indicator is
+    a bare white glyph, so without it the two are indistinguishable in the tray. It is drawn in
+    the Windows 11 accent blue while active and loses its color when paused.
     """
     ss = size * 4
     img = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
@@ -33,7 +41,7 @@ def render_win11_tray_icon(size: int, light_glyph: bool = True, paused: bool = F
 
     # Match Windows 11 native taskbar icon visual weight and ~12% optical margin
     font_path = FONT_BOLD if size <= 20 else FONT_SEMIBOLD
-    glyph_ratio = 0.84 if size <= 20 else 0.80
+    glyph_ratio = 0.76 if size <= 20 else 0.74
     font = ImageFont.truetype(font_path, int(ss * glyph_ratio))
 
     text = "가"
@@ -41,18 +49,31 @@ def render_win11_tray_icon(size: int, light_glyph: bool = True, paused: bool = F
     tw = bbox[2] - bbox[0]
     th = bbox[3] - bbox[1]
     tx = (ss - tw) / 2 - bbox[0]
-    ty = (ss - th) / 2 - bbox[1] - ss * 0.01
+    ty = ss * 0.40 - th / 2 - bbox[1]  # Sits above the underline
 
     draw.text((tx, ty), text, font=font, fill=fg)
+
+    # Underline height and position are whole output pixels, so it stays crisp at 16-24 px
+    bar_h = max(2, round(size * 0.10))
+    bar_bottom = size - round(size * 0.03)
+    bar_pad = round(size * 0.10)
+    accent = ACCENT_ON_DARK if light_glyph else ACCENT_ON_LIGHT
+    bar_color = fg if paused else (*accent, 255)
+    draw.rounded_rectangle(
+        [bar_pad * 4, (bar_bottom - bar_h) * 4, (size - bar_pad) * 4 - 1, bar_bottom * 4 - 1],
+        radius=bar_h * 2,
+        fill=bar_color,
+    )
 
     if paused:
         # Clean Windows 11 Fluent diagonal slash with a small transparent knockout halo
         pad = int(ss * 0.14)
         stroke = max(4, int(ss * 0.075))
+        end = (ss - pad, (bar_bottom - bar_h) * 4 - int(ss * 0.09))  # Stop above the underline
         # Knockout gap behind slash so it reads crisply even at 16x16
-        draw.line([(pad, pad), (ss - pad, ss - pad)], fill=(0, 0, 0, 0), width=stroke + max(4, ss // 20))
+        draw.line([(pad, int(ss * 0.06)), end], fill=(0, 0, 0, 0), width=stroke + max(4, ss // 20))
         slash_color = (rgb[0], rgb[1], rgb[2], 235)
-        draw.line([(pad, pad), (ss - pad, ss - pad)], fill=slash_color, width=stroke)
+        draw.line([(pad, int(ss * 0.06)), end], fill=slash_color, width=stroke)
 
     return img.resize((size, size), Image.Resampling.LANCZOS)
 
@@ -60,7 +81,8 @@ def render_win11_tray_icon(size: int, light_glyph: bool = True, paused: bool = F
 def save_multi_ico(path: Path, light_glyph: bool, paused: bool):
     sizes = [16, 20, 24, 32, 48, 64, 128, 256]
     imgs = [render_win11_tray_icon(s, light_glyph=light_glyph, paused=paused) for s in sizes]
-    imgs[-1].save(path, format="ICO", append_images=imgs[:-1])
+    # Pillow's default ICO sizes omit 20 px (the tray size at 125% scaling), so list them explicitly
+    imgs[-1].save(path, format="ICO", sizes=[(s, s) for s in sizes], append_images=imgs[:-1])
     print(f"Generated {path.name} ({path.stat().st_size} bytes)")
 
 
@@ -181,7 +203,7 @@ def generate_hero():
     # Bottom metric pills
     pills = [
         "Pure Win32 C",
-        "~100 KB Portable EXE",
+        "~165 KB Portable EXE",
         "0% Idle CPU",
         "Win32 · TSF · Chromium",
         "Win11 Fluent Tray Icon",

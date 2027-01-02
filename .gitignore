@@ -8,6 +8,9 @@ dist/
 *.ilk
 *.log
 
+# Icon preview written by scripts/generate_assets.py
+assets/tray_preview.png
+
 # Python cache
 __pycache__/
 *.pyc
